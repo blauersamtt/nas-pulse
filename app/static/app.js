@@ -1910,7 +1910,8 @@ PAGES.fans = {
       const put = (c, h) => { const el = tr.querySelector(`[data-c="${c}"]`); if (el && el._h !== h) { el._h = h; el.innerHTML = h; } };
       put('rpm', !f.has_rpm ? '<span class="muted" data-tip="Für diesen Kanal gibt es keinen Drehzahlsensor">–</span>' : f.rpm ? `${n0(f.rpm)} U/min` : '<span class="t-warn">steht</span>');
       put('pct', f.pct != null ? `<div class="cell-bar">${bar(f.pct, 'accent')}<span class="small num">${n0(f.pct)} %</span></div>` : '–');
-      put('mode', (f.calibrating ? tag('wird gemessen …', 'info') : f.mode === 'NAS Pulse' ? `${tag('NAS Pulse', 'acc')}${f.target != null ? `<div class="muted">Ziel ${n0(f.target)} % · ${esc(f.why || '')}</div>` : ''}` : tag(f.mode === 'automatisch' ? 'BIOS (automatisch)' : f.mode))
+      put('mode', (f.calibrating ? tag('wird gemessen …', 'info') : f.mode === 'NAS Pulse' ? `${tag('NAS Pulse', 'acc')}${f.target != null ? `<div class="muted">Ziel ${n0(f.target)} % · ${esc(f.why || '')}</div>` : ''}` : tag(f.mode === 'automatisch' ? 'BIOS (automatisch)' : f.mode)
+          + (f.writable && (f.mode === 'volle Drehzahl' || f.mode === 'manuell') ? ` <button type="button" class="btn xs" data-act="fan:bios" data-fid="${esc(f.id)}" data-tip="Zurück auf die automatische Lüfterkurve aus dem BIOS">Ans BIOS</button>` : ''))
         + (f.error ? `<div class="t-crit">${esc(f.error)}</div>` : '') + (f.writable ? '' : '<div class="muted">nur lesbar</div>'));
       put('cal', f.calib ? (f.calib.spin ? `dreht ab ${n0(f.calib.spin)} % · max ${n0(f.calib.max_rpm)} U/min` : 'keine Drehzahl gemessen') : '');
     });
@@ -2022,6 +2023,11 @@ PAGES.fans = {
       document.querySelectorAll('#fan-tbl tr[data-fid]').forEach((tr) => { const g = (n) => tr.querySelector(`[name="${n}"]`);
         fans[tr.dataset.fid] = { name: g('name').value.trim(), managed: g('managed').checked, min_pct: +g('min_pct').value, base_pct: +g('base_pct').value }; });
       try { FANS.d = await api('/api/fans/config', { method: 'POST', body: { fans } }); toast(FANS.d.state.enabled ? 'Gespeichert' : 'Gespeichert – die Steuerung oben rechts ist noch aus'); this.drawRules(S.snap); }
+      catch (e) { toast(e.message, true); }
+      return;
+    }
+    if (a === 'bios') {
+      try { FANS.d = { ...FANS.d, state: (await api('/api/fans/bios', { method: 'POST', body: { id: d.fid } })).state }; toast('Lüfter läuft wieder nach der BIOS-Kurve'); }
       catch (e) { toast(e.message, true); }
       return;
     }

@@ -43,7 +43,7 @@ from .rules import RuleEngine, metric_list, metrics as rule_metrics, validate as
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.6.2"
+VERSION = "1.6.3"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -965,6 +965,15 @@ async def fans_calibrate(request: Request, body: dict = Body(...)):
     asyncio.get_running_loop().create_task(run())
     await asyncio.sleep(0.05)
     return {"ok": True, "seconds": 10 if S.demo else 50}
+
+
+@app.post("/api/fans/bios")
+async def fans_bios(request: Request, body: dict = Body(...)):
+    require_setting(request)
+    err = await asyncio.to_thread(engine.fans.to_bios, str(body.get("id") or ""))
+    if err:
+        raise HTTPException(400, err)
+    return {"ok": True, "state": engine.fans.state}
 
 
 @app.get("/api/unifi")

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import glob
 import json
 import logging
@@ -186,23 +187,98 @@ class FanControl:
         self.cur.pop(fid, None)
         self.written.pop(fid, None)
         ch = self.ch(fid)
+        err = None
         if orig and ch:
-            try:
-                if self.demo:
-                    self.sim[fid].update(enable=orig.get("enable") or 5, pct=(orig.get("pwm") or 115) / 2.55)
-                elif ch["enable_path"] and orig.get("enable") is not None:
-                    if orig["enable"] == 1 and orig.get("pwm") is not None:
-                        _write(ch["pwm_path"], orig["pwm"])
-                    _write(ch["enable_path"], orig["enable"])
-                elif orig.get("pwm") is not None:
-                    _write(ch["pwm_path"], orig["pwm"])
-            except OSError as e:
-                log.warning("Lüfter %s zurückgeben fehlgeschlagen: %s", fid, e)
-                with contextlib.suppress(OSError):  # lieber volle Drehzahl als stehen
-                    _write(ch["pwm_path"], 255)
+            if self.demo:
+                self.sim[fid].update(enable=orig.get("enable") or 5, pct=(orig.get("pwm") or 115) / 2.55)
+            else:
+                err = self.give_back(ch, orig)
         self.save()
-        if why:
+        if err:
+            self._event("crit", f"{self.title(fid)} konnte nicht ans BIOS zurück ({err}) – läuft sicherheitshalber mit 100 %. "
+                                "Unter Lüfter & Regeln → „Ans BIOS“ erneut versuchen.")
+        elif why:
             self._event("warn", f"{self.title(fid)} wieder dem BIOS übergeben: {why}")
+
+    def _fix_trip_points(self, ch: dict) -> bool:
+        """nct6775 & Co. schalten nur in die BIOS-Kurve (SmartFan IV), wenn deren Punkte aufsteigen.
+        Manche BIOS lassen den letzten (kritischen) Punkt tiefer stehen – dann lehnt der Treiber ab.
+        Korrigiert wird nur dieser letzte Punkt, und zwar nach oben (volle Drehzahl bei kritischer Temperatur)."""
+        base, pts, i = ch["pwm_path"], [], 1
+        while os.path.exists(f"{base}_auto_point{i}_pwm") and os.path.exists(f"{base}_auto_point{i}_temp"):
+            pwm, temp = read_int(f"{base}_auto_point{i}_pwm"), read_int(f"{base}_auto_point{i}_temp")
+            if pwm is None or temp is None:
+                return False
+            pts.append((i, pwm, temp))
+            i += 1
+        if len(pts) < 2:
+            return False
+        body, (last, lpwm, ltemp), (_, ppwm, ptemp) = pts[:-1], pts[-1], pts[-2]
+        if any(a[1] > b[1] or a[2] > b[2] for a, b in zip(body, body[1:])):
+            return False  # die eigentliche Kurve ist schief – daran ändert NAS Pulse nichts
+        changed = False
+        try:
+            if ltemp < ptemp:
+                _write(f"{base}_auto_point{last}_temp", ptemp)
+                changed = True
+            if lpwm < ppwm:
+                _write(f"{base}_auto_point{last}_pwm", 255)
+                changed = True
+        except OSError:
+            return False
+        if changed:
+            log.info("Lüfter %s: kritischen Kurvenpunkt angehoben, damit der Treiber die BIOS-Kurve annimmt", ch["id"])
+        return changed
+
+    def give_back(self, ch: dict, orig: dict) -> str | None:
+        """Ursprünglichen Modus zurückschreiben. None = geklappt, sonst Fehlertext (Lüfter läuft dann mit 100 %).
+        Achtung: der Treiber meldet «manuell mit 255» als Modus 0 – darum wird 0/1 nur exakt so wiederhergestellt."""
+        en, pwm = orig.get("enable"), orig.get("pwm")
+        try:
+            if not ch["enable_path"] or en is None:
+                if pwm is not None:
+                    _write(ch["pwm_path"], pwm)
+                return None
+            if en in (0, 1):  # war schon im BIOS fest eingestellt (z. B. Pumpe auf voller Drehzahl)
+                if en == 1 and pwm is not None:
+                    _write(ch["pwm_path"], pwm)
+                _write(ch["enable_path"], en)
+                return None
+            try:
+                _write(ch["enable_path"], en)
+            except OSError as e:
+                if e.errno != errno.EINVAL or not self._fix_trip_points(ch):
+                    raise
+                _write(ch["enable_path"], en)
+            now = read_int(ch["enable_path"])
+            if now is not None and now < 2:
+                raise OSError(errno.EIO, f"Treiber blieb bei Modus {now}")
+            return None
+        except OSError as e:
+            log.warning("Lüfter %s zurückgeben fehlgeschlagen: %s", ch["id"], e)
+            with contextlib.suppress(OSError):  # lieber volle Drehzahl als stehen
+                if ch["enable_path"]:
+                    _write(ch["enable_path"], 1)
+                _write(ch["pwm_path"], 255)
+            return "Treiber lehnt die BIOS-Kurve ab" if e.errno == errno.EINVAL else (e.strerror or str(e))
+
+    def to_bios(self, fid: str) -> str | None:
+        """Von Hand: einen nicht gesteuerten Lüfter (manuell/volle Drehzahl) zurück auf die BIOS-Kurve."""
+        ch = self.ch(fid)
+        if not ch or not ch["writable"] or not ch["enable_path"]:
+            return "Lüfter nicht steuerbar"
+        if fid in self.cfg["orig"] and self.cfg["enabled"]:
+            return "NAS Pulse steuert diesen Lüfter – erst dort abwählen"
+        self.cfg["orig"].pop(fid, None)
+        if self.demo:
+            self.sim[fid].update(enable=5)
+            err = None
+        else:
+            err = self.give_back(ch, {"enable": 5})
+        self.save()
+        self._build_state()
+        self._event("warn" if err else "info", f"{self.title(fid)}: " + (f"BIOS-Kurve nicht möglich ({err})" if err else "wieder auf der BIOS-Kurve"))
+        return err
 
     def release_all(self) -> None:
         for fid in list(self.cfg.get("orig") or {}):
