@@ -12,6 +12,7 @@ Monitoring-Container für Unraid. Eine Weboberfläche, die zeigt:
 - **Strom** – CPU-Paket per Intel RAPL, Gesamtverbrauch über USV (apcupsd oder NUT) oder CPU + eingestellter Rest, Kosten heute/Woche/Monat/Jahr mit Hochrechnung, *geschätzter* Verbrauch pro Container/Dienst
 - **Temperaturen & Lüfter** – alle Sensoren (coretemp, NVMe, Mainboard, GPU), Plattentemperaturen aus Unraid
 - **Netzwerk** – jede Schnittstelle mit Auslastung, wer verbunden ist (SMB/NFS/SSH), offene Ports, Traffic je Container
+- **Lüfter & Regeln** – Drehzahlen mit Verlauf; Lüfter nach Plattentemperatur steuern (Kurve oder fester Wert), Lüfter ausmessen; eigene Wenn-dann-sonst-Regeln, die auch Nachrichten senden oder Container pausieren. Mit Notbremse und Rückgabe ans BIOS
 - **Plattengesundheit** – SMART-Werte (wiederzugewiesene, schwebende, unlesbare Sektoren, CRC, SSD-Abnutzung) mit Warnung, sobald eine Platte schlechter wird; liest Unraids eigene Prüfung, weckt keine Platte
 - **Speicher-Prognose** – Zuwachs pro Monat und „voll in ca. …“ für Array und Pools, aus dem Belegungsverlauf
 - **Schlafen & Aufwachen** – wie lange die Platten geschlafen haben, wie oft sie aufgewacht sind und wer sie vermutlich geweckt hat
@@ -134,6 +135,18 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 | `NP_HISTORY_DAYS` | `7` | Aufbewahrung des Verlaufs |
 | `NP_INTERVAL` | `2` | Aktualisierung in Sekunden |
 | `NP_DEMO` | `0` | `1` = Demo-Daten (zum Ausprobieren ohne Unraid) |
+
+## Lüfter steuern & Regeln
+
+Unter **Lüfter & Regeln** stehen alle Lüfteranschlüsse des Mainboards mit Drehzahl. Zum Steuern braucht es:
+
+1. Den Treiber des Mainboard-Chips: Plugin **Dynamix System Temperature**, dort „Detect“ und „Load drivers“ (meist `nct6775` oder `it87`). Im BIOS die Anschlüsse auf **PWM** stellen.
+2. Schreibzugriff: Docker → NAS Pulse → Edit → „Show more settings“ → Pfad **sys** → Access Mode **Read/Write**.
+3. In NAS Pulse die Steuerung einschalten, bei den gewünschten Lüftern „NAS Pulse steuert“ wählen, Minimum und Grundwert setzen, speichern. „Messen“ zeigt, ab wie viel Prozent ein Lüfter dreht.
+
+Regeln lesen sich wie Sätze, z. B. *Wenn heisseste Festplatte über 40 °C, dann Platten-Lüfter auf 80 %* oder *Wenn Paritätsprüfung läuft, dann alle auf 70 %*. Als Aktion gehen: Lüfter fest, Lüfter nach Kurve, Nachricht senden, Container pausieren/fortsetzen/stoppen/starten. Für denselben Lüfter gewinnt der höchste Wert.
+
+Sicherheitsnetz: Ab der Alarmgrenze (Einstellungen → Alarme) laufen alle gesteuerten Lüfter mit 100 %. Steht ein gesteuerter Lüfter, gibt es eine Meldung. Beim Ausschalten oder Beenden des Containers bekommt das BIOS die Lüfter zurück. Nicht gleichzeitig mit *Dynamix Auto Fan Control* dieselben Lüfter steuern.
 
 ## Backups überwachen
 

@@ -63,6 +63,10 @@ class Demo:
                          (ts, "disk_sleep:disk3", 0 if 18 <= lt.tm_hour < 23 else 1), (ts, "disk_sleep:disk1", 0), (ts, "disk_sleep:parity", 0)]
                 rows += [(ts, "m_rx", round(-15.6 + 0.15 * math.sin(ts / 13750) + rnd.uniform(-0.08, 0.08), 2)),
                          (ts, "m_temp", round(51 + 2.5 * math.sin((h - 9) / 24 * 2 * math.pi), 2))]
+                busy = 1 if 18 <= lt.tm_hour < 23 else 0  # abends drehen die Platten-Lüfter hoch
+                rows += [(ts, "fan:CPU_FAN", round(1650 + 400 * evening + rnd.uniform(-40, 40))),
+                         (ts, "fan:SYS_FAN1", round(760 + 380 * busy + rnd.uniform(-20, 20))),
+                         (ts, "fan:SYS_FAN2", round(780 + 370 * busy + rnd.uniform(-20, 20))), (ts, "fan:SYS_FAN3", 0)]
             store.db.executemany("INSERT INTO metrics VALUES (?,?,?)", rows)
             # Stundenwerte für das Jahr davor (Auswertung Monat/Jahr), im Winter etwas mehr Last
             hrows = []

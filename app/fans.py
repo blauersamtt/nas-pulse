@@ -1,0 +1,366 @@
+# NAS Pulse – Monitoring für Unraid
+# Copyright (C) 2026 zerokool
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Lüfter auslesen und steuern über die PWM-Ausgänge des Mainboard-Chips (hwmon).
+
+Sicherheitsnetz:
+- Nichts wird gesteuert, bevor die Steuerung eingeschaltet und der Lüfter einzeln übernommen ist.
+- Vor der Übernahme merkt sich NAS Pulse den Originalzustand (pwmN_enable / pwmN) und gibt ihn
+  beim Ausschalten, beim Beenden des Containers und nach einem Absturz beim nächsten Start zurück.
+- Notbremse: Erreicht eine Platte, SSD oder CPU die Alarmgrenze, laufen alle gesteuerten Lüfter mit 100 %.
+- Nie unter das eingestellte Minimum; nach unten nur langsam, nach oben sofort.
+- Dreht ein gesteuerter Lüfter nicht, obwohl er soll, gibt es eine Meldung und er läuft auf 100 %.
+- Ändert ein anderes Programm (z. B. Dynamix Auto Fan Control) den Wert, gibt NAS Pulse den Lüfter ab.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import glob
+import json
+import logging
+import os
+import random
+import re
+import time
+from pathlib import Path
+
+from .config import S
+from .util import read, read_int
+
+log = logging.getLogger("naspulse.fans")
+
+SKIP_CHIPS = re.compile(r"^(amdgpu|nouveau|radeon|i915|xe|nvme|drivetemp|coretemp|k10temp)")
+MODE = {0: "volle Drehzahl", 1: "manuell", 2: "automatisch", 3: "automatisch", 4: "automatisch", 5: "automatisch"}
+STEP_DOWN = 2.0       # % pro Takt nach unten (Takt ≈ 2 s)
+CALIB_STEPS = (100, 75, 55, 40, 30, 22, 15, 10)
+
+
+def _write(path: str, value: int) -> None:
+    with open(path, "w") as f:
+        f.write(str(int(value)))
+
+
+def discover(sysroot: str) -> list[dict]:
+    """Alle PWM-Kanäle aller Hardware-Monitore. id = Chipname/pwmN (hwmon-Nummern wechseln beim Booten)."""
+    out, seen = [], {}
+    for hw in sorted(glob.glob(f"{sysroot}/class/hwmon/hwmon*")):
+        chip = read(f"{hw}/name") or os.path.basename(hw)
+        if SKIP_CHIPS.match(chip):
+            continue
+        try:
+            idxs = sorted(int(m.group(1)) for f in os.listdir(hw) if (m := re.match(r"^pwm(\d+)$", f)))
+        except OSError:
+            continue
+        if not idxs:
+            continue
+        seen[chip] = seen.get(chip, 0) + 1
+        key = chip if seen[chip] == 1 else f"{chip}-{seen[chip]}"
+        for i in idxs:
+            p = f"{hw}/pwm{i}"
+            en = f"{hw}/pwm{i}_enable"
+            fan = f"{hw}/fan{i}_input"
+            out.append({"id": f"{key}/pwm{i}", "chip": chip, "idx": i, "pwm_path": p,
+                        "enable_path": en if os.path.exists(en) else None,
+                        "fan_path": fan if os.path.exists(fan) else None,
+                        "label": read(f"{hw}/fan{i}_label") or f"Lüfter {i}",
+                        "writable": os.access(p, os.W_OK)})
+    return out
+
+
+DEMO_CH = [("CPU_FAN", 1, 1850), ("SYS_FAN1", 2, 1400), ("SYS_FAN2", 3, 1400), ("SYS_FAN3", 4, 0)]
+
+
+class FanControl:
+    def __init__(self, demo: bool = False) -> None:
+        self.demo = demo
+        self.file = S.data_dir / "fans.json"
+        self.cfg = {"enabled": False, "fans": {}, "rules": [], "orig": {}}
+        with contextlib.suppress(Exception):
+            self.cfg.update(json.loads(self.file.read_text()))
+        if demo and not self.file.exists():
+            self._demo_cfg()
+        self.on_event = None
+        self.channels: list[dict] = []
+        self.cur: dict[str, float] = {}        # zuletzt gesetzter Wert in %
+        self.written: dict[str, int] = {}      # zuletzt geschriebener PWM-Rohwert
+        self.stall: dict[str, int] = {}
+        self.foreign: dict[str, list[float]] = {}
+        self.errors: dict[str, str] = {}
+        self.info: dict[str, tuple[float, str]] = {}  # id -> (Ziel, Grund)
+        self.calibrating: str | None = None
+        self.emergency: str | None = None
+        self.sim = {f"nct6798/pwm{i}": {"pct": 45.0, "enable": 5, "max": mx} for _, i, mx in DEMO_CH}
+        self._scan_ts = 0.0
+        self.scan()
+        if not self.cfg["enabled"] and self.cfg.get("orig"):  # nach Absturz: dem BIOS zurückgeben
+            self.release_all()
+        self.state: dict = {}
+        self._build_state()
+
+    # ------------------------------------------------------------------ Grundlagen
+    def _demo_cfg(self) -> None:
+        self.cfg.update({
+            "enabled": True,
+            "fans": {"nct6798/pwm2": {"name": "Platten vorne", "managed": True, "min_pct": 25, "base_pct": 35},
+                     "nct6798/pwm3": {"name": "Platten hinten", "managed": True, "min_pct": 25, "base_pct": 35}},
+            "rules": [
+                {"id": "r1", "name": "Platten-Kurve", "on": True, "any": False, "conds": [], "hold": 0,
+                 "then": {"type": "curve", "fans": ["nct6798/pwm2", "nct6798/pwm3"], "m": "hdd_max", "lo": 35, "hi": 45, "plo": 30, "phi": 100},
+                 "else": {"type": "none"}},
+                {"id": "r2", "name": "Paritätsprüfung", "on": True, "any": False, "conds": [{"m": "parity", "op": "==", "v": 1}], "hold": 0,
+                 "then": {"type": "fan", "fans": ["*"], "pct": 70}, "else": {"type": "none"}},
+                {"id": "r3", "name": "Tdarr bei Hitze pausieren", "on": True, "any": False, "conds": [{"m": "hdd_max", "op": ">=", "v": 48}], "hold": 120,
+                 "then": {"type": "container", "name": "tdarr", "action": "pause"}, "else": {"type": "container", "name": "tdarr", "action": "unpause"}},
+                {"id": "r4", "name": "Nachtruhe", "on": False, "any": True, "conds": [{"m": "hour", "op": ">=", "v": 22}, {"m": "hour", "op": "<", "v": 7}], "hold": 0,
+                 "then": {"type": "notify", "text": "Nachtruhe beginnt"}, "else": {"type": "none"}},
+            ],
+        })
+
+    def save(self) -> None:
+        tmp = self.file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=1))
+        tmp.replace(self.file)
+
+    def _event(self, level: str, msg: str) -> None:
+        if self.on_event:
+            self.on_event(level, "fans", msg)
+
+    def scan(self) -> None:
+        if self.demo:
+            self.channels = [{"id": f"nct6798/pwm{i}", "chip": "nct6798", "idx": i, "label": lbl, "writable": True,
+                              "fan_path": "sim", "enable_path": "sim", "pwm_path": "sim"} for lbl, i, _ in DEMO_CH]
+        else:
+            self.channels = discover(S.sys)
+        self._scan_ts = time.time()
+
+    def ch(self, fid: str) -> dict | None:
+        return next((c for c in self.channels if c["id"] == fid), None)
+
+    def fcfg(self, fid: str) -> dict:
+        c = self.cfg["fans"].get(fid) or {}
+        return {"name": c.get("name") or "", "managed": bool(c.get("managed")), "min_pct": float(c.get("min_pct", 30)),
+                "base_pct": float(c.get("base_pct", 50)), "calib": c.get("calib")}
+
+    def name(self, fid: str) -> str:
+        ch = self.ch(fid)
+        return self.fcfg(fid)["name"] or (ch["label"] if ch else fid)
+
+    def title(self, fid: str) -> str:
+        n = self.name(fid)
+        return n if n.lower().startswith(("lüfter", "fan")) else f"Lüfter „{n}“"
+
+    def managed_ids(self) -> list[str]:
+        return [c["id"] for c in self.channels if self.fcfg(c["id"])["managed"] and c["writable"]]
+
+    # ------------------------------------------------------------------ Hardware
+    def read_ch(self, ch: dict) -> tuple[int | None, int | None, int | None]:
+        """(pwm 0–255, enable-Modus, Drehzahl)"""
+        if self.demo:
+            s = self.sim[ch["id"]]
+            mx = s["max"]
+            rpm = 0 if not mx or s["pct"] < 18 else int(mx * (0.25 + 0.75 * s["pct"] / 100) + random.uniform(-15, 15))
+            return round(s["pct"] * 2.55), s["enable"], rpm
+        return (read_int(ch["pwm_path"]), read_int(ch["enable_path"]) if ch["enable_path"] else None,
+                read_int(ch["fan_path"]) if ch["fan_path"] else None)
+
+    def _set(self, ch: dict, pct: float) -> None:
+        raw = max(0, min(255, round(pct * 2.55)))
+        if self.demo:
+            self.sim[ch["id"]].update(pct=pct, enable=1)
+        else:
+            if ch["enable_path"] and read_int(ch["enable_path"]) != 1:
+                _write(ch["enable_path"], 1)
+            _write(ch["pwm_path"], raw)
+        self.written[ch["id"]] = raw
+
+    def take(self, ch: dict) -> None:
+        if ch["id"] in self.cfg["orig"]:
+            return
+        pwm, en, _ = self.read_ch(ch)
+        self.cfg["orig"][ch["id"]] = {"pwm": pwm, "enable": en}
+        self.save()
+
+    def release(self, fid: str, why: str = "") -> None:
+        orig = self.cfg["orig"].pop(fid, None)
+        self.cur.pop(fid, None)
+        self.written.pop(fid, None)
+        ch = self.ch(fid)
+        if orig and ch:
+            try:
+                if self.demo:
+                    self.sim[fid].update(enable=orig.get("enable") or 5, pct=(orig.get("pwm") or 115) / 2.55)
+                elif ch["enable_path"] and orig.get("enable") is not None:
+                    if orig["enable"] == 1 and orig.get("pwm") is not None:
+                        _write(ch["pwm_path"], orig["pwm"])
+                    _write(ch["enable_path"], orig["enable"])
+                elif orig.get("pwm") is not None:
+                    _write(ch["pwm_path"], orig["pwm"])
+            except OSError as e:
+                log.warning("Lüfter %s zurückgeben fehlgeschlagen: %s", fid, e)
+                with contextlib.suppress(OSError):  # lieber volle Drehzahl als stehen
+                    _write(ch["pwm_path"], 255)
+        self.save()
+        if why:
+            self._event("warn", f"{self.title(fid)} wieder dem BIOS übergeben: {why}")
+
+    def release_all(self) -> None:
+        for fid in list(self.cfg.get("orig") or {}):
+            self.release(fid)
+
+    # ------------------------------------------------------------------ Takt
+    def _emergency(self, m: dict) -> str | None:
+        """Ab der Alarmgrenze; aufgehoben erst 3 °C darunter, damit nichts hin- und herspringt."""
+        off = 3.0 if self.emergency else 0.0
+
+        def ge(k, lim):
+            v = m.get(k)
+            return v is not None and v >= lim - off
+        if ge("hdd_max", S.t_disk_temp):
+            return f"Festplatte {m['hdd_max']:.0f} °C (Alarmgrenze {S.t_disk_temp:.0f} °C)"
+        if ge("ssd_max", S.t_nvme_temp):
+            return f"SSD {m['ssd_max']:.0f} °C (Alarmgrenze {S.t_nvme_temp:.0f} °C)"
+        if ge("cpu_temp", S.t_cpu_temp):
+            return f"CPU {m['cpu_temp']:.0f} °C (Alarmgrenze {S.t_cpu_temp:.0f} °C)"
+        return None
+
+    def tick(self, m: dict, demands: dict[str, list[tuple[float, str]]]) -> None:
+        if time.time() - self._scan_ts > 120:
+            self.scan()
+        if not self.cfg["enabled"]:
+            if self.cfg.get("orig"):
+                self.release_all()
+            self.emergency = None
+            self._build_state()
+            return
+        em = self._emergency(m)
+        if em and not self.emergency:
+            self._event("crit", f"Notbremse: {em} – alle gesteuerten Lüfter auf 100 %")
+        elif self.emergency and not em:
+            self._event("info", "Notbremse aufgehoben – Lüfter laufen wieder nach Regeln")
+        self.emergency = em
+        managed = set(self.managed_ids())
+        for fid in list(self.cfg.get("orig") or {}):  # abgewählte Lüfter zurückgeben
+            if fid not in managed and fid != self.calibrating:
+                self.release(fid)
+        for fid in managed:
+            if fid == self.calibrating:
+                continue
+            ch, fc = self.ch(fid), self.fcfg(fid)
+            dm = demands.get(fid) or []
+            target, why = max(dm, key=lambda x: x[0]) if dm else (fc["base_pct"], "Grundwert")
+            if em:
+                target, why = 100.0, "Notbremse"
+            if fid in self.errors and self.errors[fid].startswith("dreht nicht"):
+                target, why = 100.0, "Lüfter dreht nicht – zur Sicherheit 100 %"
+            target = max(fc["min_pct"], min(100.0, float(target)))
+            cur = self.cur.get(fid)
+            cur = target if cur is None or target >= cur else max(target, cur - STEP_DOWN)
+            try:
+                self.take(ch)
+                pwm_now, en_now, rpm = self.read_ch(ch)
+                last = self.written.get(fid)
+                if last is not None and pwm_now is not None and (abs(pwm_now - last) > 12 or (en_now not in (None, 1))):
+                    hits = [t for t in self.foreign.get(fid, []) if time.time() - t < 600] + [time.time()]
+                    self.foreign[fid] = hits
+                    if len(hits) >= 3:
+                        self.cfg["fans"].setdefault(fid, {})["managed"] = False
+                        self.errors[fid] = "ein anderes Programm oder das BIOS steuert diesen Lüfter"
+                        self.release(fid, "ein anderes Programm (z. B. Dynamix Auto Fan Control) oder das BIOS ändert den Wert ebenfalls")
+                        continue
+                self._set(ch, cur)
+                self.cur[fid] = cur
+                self.info[fid] = (round(target), why)
+                if self.errors.get(fid, "").startswith("Schreiben"):
+                    self.errors.pop(fid, None)
+            except OSError as e:
+                if not self.errors.get(fid, "").startswith("Schreiben"):
+                    self._event("warn", f"{self.title(fid)}: Schreiben nicht möglich ({e.strerror or e})")
+                self.errors[fid] = f"Schreiben nicht möglich: {e.strerror or e}"
+                continue
+            # Stillstand erkennen
+            if ch["fan_path"] and rpm is not None:
+                if rpm == 0 and cur >= max(fc["min_pct"], 30) and not (fc["calib"] and fc["calib"].get("spin") is None):
+                    self.stall[fid] = self.stall.get(fid, 0) + 1
+                    if self.stall[fid] == 4:
+                        self.errors[fid] = "dreht nicht"
+                        self._event("crit", f"{self.title(fid)} dreht nicht, obwohl {cur:.0f} % eingestellt sind – Kabel und Lüfter prüfen")
+                elif rpm > 0:
+                    if self.errors.get(fid) == "dreht nicht":
+                        self._event("info", f"{self.title(fid)} dreht wieder ({rpm} U/min)")
+                        self.errors.pop(fid, None)
+                    self.stall[fid] = 0
+        self._build_state()
+
+    # ------------------------------------------------------------------ Ausmessen
+    async def calibrate(self, fid: str, metrics) -> dict:
+        ch = self.ch(fid)
+        if not ch or not ch["writable"]:
+            raise RuntimeError("Lüfter nicht steuerbar")
+        if self.calibrating:
+            raise RuntimeError("Es wird schon ein Lüfter gemessen")
+        self.calibrating = fid
+        was_managed = fid in self.cfg["orig"]
+        pts = []
+        try:
+            self.take(ch)
+            for pct in CALIB_STEPS:
+                if self._emergency(metrics()):
+                    raise RuntimeError("abgebrochen – Notbremse (zu heiss)")
+                self._set(ch, pct)
+                await asyncio.sleep(1 if self.demo else 6)
+                pts.append([pct, self.read_ch(ch)[2]])
+            self._set(ch, 100)
+        finally:
+            self.calibrating = None
+            if not was_managed and not self.fcfg(fid)["managed"]:
+                self.release(fid)
+            else:
+                self.cur[fid] = 100.0
+        has_rpm = any(r is not None for _, r in pts)
+        spin = min((p for p, r in pts if r), default=None) if has_rpm else None
+        res = {"ts": time.time(), "points": pts, "spin": spin, "max_rpm": max((r or 0 for _, r in pts), default=0)}
+        self.cfg["fans"].setdefault(fid, {})["calib"] = res
+        self.save()
+        self._event("info", f"{self.title(fid)} gemessen: " + (f"dreht ab {spin} %, maximal {res['max_rpm']} U/min" if spin else
+                    "keine Drehzahl messbar (Lüfter an diesem Anschluss? Drehzahl an anderem Kanal?)"))
+        self._build_state()
+        return res
+
+    # ------------------------------------------------------------------ Anzeige
+    def autofan(self) -> bool:
+        txt = read(str(Path(S.boot_config) / "plugins/dynamix.system.autofan/fan.cfg")) or ""
+        return 'service="1"' in txt
+
+    def _build_state(self) -> None:
+        fans = []
+        for ch in self.channels:
+            pwm, en, rpm = self.read_ch(ch)
+            fc = self.fcfg(ch["id"])
+            ours = ch["id"] in self.cfg.get("orig", {}) and self.cfg["enabled"]
+            tgt = self.info.get(ch["id"]) if ours else None
+            fans.append({"id": ch["id"], "label": ch["label"], "chip": ch["chip"], "idx": ch["idx"], "name": fc["name"],
+                         "managed": fc["managed"], "min_pct": fc["min_pct"], "base_pct": fc["base_pct"], "calib": fc["calib"],
+                         "writable": ch["writable"], "has_rpm": bool(ch["fan_path"]), "rpm": rpm,
+                         "pct": round(pwm / 2.55) if pwm is not None else None,
+                         "mode": "NAS Pulse" if ours else MODE.get(en, "unbekannt") if en is not None else "unbekannt",
+                         "target": tgt[0] if tgt else None, "why": tgt[1] if tgt else None,
+                         "error": self.errors.get(ch["id"]), "calibrating": self.calibrating == ch["id"]})
+        writable = any(c["writable"] for c in self.channels)
+        reason = None
+        if not self.channels:
+            reason = "nochip"
+        elif not writable:
+            reason = "readonly"
+        self.state = {"available": bool(self.channels), "writable": writable, "reason": reason, "enabled": self.cfg["enabled"],
+                      "autofan": False if self.demo else self.autofan(), "emergency": self.emergency, "fans": fans,
+                      "limits": {"disk": S.t_disk_temp, "nvme": S.t_nvme_temp, "cpu": S.t_cpu_temp}}
+
+    def patch_sensors(self, sens: dict) -> None:
+        """Demo: die simulierten Drehzahlen auch in den Sensorwerten zeigen."""
+        if not self.demo:
+            return
+        by = {f["label"]: f for f in self.state.get("fans", [])}
+        for f in sens.get("fans", []):
+            if f["label"] in by and by[f["label"]]["rpm"] is not None:
+                f["rpm"] = by[f["label"]]["rpm"]

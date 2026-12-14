@@ -34,11 +34,13 @@ from .unifi import UniFi, describe_error as unifi_error
 from .modem import Modem, fetch_modem, describe_error as modem_error
 from .disks import DiskWatch
 from .extras import Backups, ImageUpdates, Plug, WeeklyReport, fetch_plug, plug_error
+from .fans import FanControl
+from .rules import RuleEngine, metric_list, metrics as rule_metrics, validate as validate_rules
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -91,6 +93,10 @@ class Engine:
         self.updates = ImageUpdates(None if self.demo else self.docker)
         self.updates.on_event = self.event
         self.report = WeeklyReport(self)
+        self.fans = FanControl(demo=bool(self.demo))
+        self.fans.on_event = self.event
+        self.rules = RuleEngine(self)
+        self._t0 = time.time()
         self.snap: dict = {}
         self.slow: dict = {"ups": None, "gpus": {"gpus": []}, "unraid": None, "connections": {}}
         self.security: dict = {"score": None, "findings": [], "checked_ts": None}
@@ -141,6 +147,7 @@ class Engine:
             raw = await asyncio.to_thread(self._collect_fast)
             self.snap = self.assemble(raw)
             self.snap["alerts"] = self.alerts.evaluate(self.snap)
+            await self.fan_tick()
             if time.time() - self._last_hist >= S.history_every:
                 self._last_hist = time.time()
                 await asyncio.to_thread(self.store.write_metrics, self.history_values(self.snap))
@@ -148,6 +155,32 @@ class Engine:
                     await asyncio.to_thread(self.store.rollup)
             await self.broadcast()
             await asyncio.sleep(max(0.2, S.interval - (time.monotonic() - t0)))
+
+    async def fan_tick(self) -> None:
+        """Regeln auswerten und Lüfter setzen. Regeln erst, wenn der Unraid-Status da ist (sonst falscher Startzustand)."""
+        try:
+            m = rule_metrics(self.snap)
+            ready = bool(self.slow.get("unraid")) or time.time() - self._t0 > 90
+            demands = self.rules.evaluate(m) if ready else {}
+            await asyncio.to_thread(self.fans.tick, m, demands)
+        except Exception:
+            log.exception("Lüfter/Regeln fehlgeschlagen")
+        self.fans.patch_sensors(self.snap.get("sensors") or {})
+        self.snap["fanctl"] = self.fans.state
+        self.snap["rules"] = self.rules.view()
+
+    async def container_do(self, name: str, action: str) -> str | None:
+        """Container-Aktion für Regeln. Nichts tun, wenn der Container schon im gewünschten Zustand ist."""
+        c = next((c for c in self.containers if c["name"] == name), None)
+        if not c:
+            raise RuntimeError(f"Container {name} nicht gefunden")
+        need = {"stop": ("running", "paused", "restarting"), "start": ("exited", "created", "dead"),
+                "pause": ("running",), "unpause": ("paused",), "restart": ("running",)}[action]
+        if c["state"] not in need:
+            return None
+        if self.demo:
+            return self.demo.container_action(c["id"], action, None)
+        return await self.docker.action(c["id"], action)
 
     async def docker_loop(self) -> None:
         n = 0
@@ -420,6 +453,9 @@ class Engine:
             if d["temp"] is not None:
                 v[f"disk_t:{d['name']}"] = d["temp"]
         v.update(DiskWatch.history_values((snap["disks"] or {}).get("unraid")))
+        for f in (snap["sensors"].get("fans") or [])[:16]:
+            if f.get("rpm") is not None:
+                v[f"fan:{f['label']}"] = f["rpm"]
         for gpu in snap["gpus"]:
             if gpu.get("util") is not None:
                 v[f"gpu:{gpu['name']}"] = gpu["util"]
@@ -493,6 +529,8 @@ async def lifespan(app):
     yield
     for t in engine.tasks:
         t.cancel()
+    with contextlib.suppress(Exception):  # Lüfter dem BIOS zurückgeben
+        engine.fans.release_all()
 
 
 app = FastAPI(title="NAS Pulse", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -744,6 +782,84 @@ async def report_send(request: Request):
     if err:
         raise HTTPException(502, err)
     return {"ok": True}
+
+
+def _fans_view() -> dict:
+    return {"state": engine.fans.state, "rules": engine.fans.cfg.get("rules") or [], "rule_state": engine.rules.view(),
+            "metrics": metric_list(rule_metrics(engine.snap)), "containers": sorted(c["name"] for c in engine.containers),
+            "allow_actions": S.allow_actions}
+
+
+@app.get("/api/fans")
+async def fans_get(request: Request):
+    require(request)
+    return _fans_view()
+
+
+@app.post("/api/fans/config")
+async def fans_config(request: Request, body: dict = Body(...)):
+    require_setting(request)
+    f = engine.fans
+    f.scan()
+    for fid, v in (body.get("fans") or {}).items():
+        ch = f.ch(fid)
+        if not ch or not isinstance(v, dict):
+            continue
+        try:
+            mn, base = float(v.get("min_pct", 30)), float(v.get("base_pct", 50))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Minimum und Grundwert müssen Zahlen sein") from None
+        if not (0 <= mn <= 100 and 0 <= base <= 100):
+            raise HTTPException(400, "Minimum und Grundwert: 0 bis 100 %")
+        if v.get("managed") and not ch["writable"]:
+            raise HTTPException(400, f"{ch['label']} ist nicht schreibbar")
+        cur = f.cfg["fans"].setdefault(fid, {})
+        cur.update(name=str(v.get("name") or "").strip()[:40], managed=bool(v.get("managed")), min_pct=mn, base_pct=max(base, mn))
+        f.errors.pop(fid, None)
+    if "enabled" in body:
+        en = bool(body["enabled"])
+        if en and not any(c["writable"] for c in f.channels):
+            raise HTTPException(400, "Die Lüfter sind nicht schreibbar – zuerst im Container-Template den Pfad „sys“ auf Read/Write stellen")
+        if en != f.cfg["enabled"]:
+            ip = request.client.host if request.client else "?"
+            engine.store.add_event("info", "audit", f"Lüftersteuerung {'eingeschaltet' if en else 'ausgeschaltet – Lüfter zurück ans BIOS'} (von {ip})")
+        f.cfg["enabled"] = en
+    f.save()
+    await asyncio.to_thread(f.tick, rule_metrics(engine.snap), engine.rules.evaluate(rule_metrics(engine.snap)))
+    return _fans_view()
+
+
+@app.post("/api/fans/rules")
+async def fans_rules(request: Request, body: dict = Body(...)):
+    require_setting(request)
+    try:
+        rules = validate_rules(body.get("rules"), {c["id"] for c in engine.fans.channels})
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    engine.fans.cfg["rules"] = rules
+    engine.fans.save()
+    engine.rules.reset()
+    return _fans_view()
+
+
+@app.post("/api/fans/calibrate")
+async def fans_calibrate(request: Request, body: dict = Body(...)):
+    require_setting(request)
+    fid = str(body.get("id") or "")
+    ch = engine.fans.ch(fid)
+    if not ch or not ch["writable"]:
+        raise HTTPException(400, "Lüfter nicht steuerbar")
+    if engine.fans.calibrating:
+        raise HTTPException(409, "Es wird schon ein Lüfter gemessen")
+
+    async def run():
+        try:
+            await engine.fans.calibrate(fid, lambda: rule_metrics(engine.snap))
+        except Exception as e:  # noqa: BLE001
+            engine.event("warn", "fans", f"Messen abgebrochen ({engine.fans.title(fid)}): {e}")
+    asyncio.get_running_loop().create_task(run())
+    await asyncio.sleep(0.05)
+    return {"ok": True, "seconds": 10 if S.demo else 50}
 
 
 @app.get("/api/unifi")

@@ -5,7 +5,7 @@
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const S = { snap: null, page: 'overview', buf: [], open: new Set(), procQ: '', allProcs: null, histRange: 3600, evCat: '',
+const S = { snap: null, page: 'overview', buf: [], open: new Set(), procQ: '', allProcs: null, histRange: 3600, fanRange: 21600, evCat: '',
   hbMetric: 'cpu', live: 'cpu', scope: 'all', h24: null, procSort: 'cpu', force: false, statP: 'month', statD: null, statM: 'cost',
   ws: null, retry: 1000, charts: {}, timer: null, badIcons: new Set(), modalResolve: null };
 
@@ -75,6 +75,7 @@ const IC = {
   warn: '<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3"/><path d="M12 9v4M12 17h.01"/>',
   ok: '<path d="M20 6 9 17l-5-5"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  fans: '<path d="M10.8 16.4a6 6 0 0 1-8.6-7l5.4 1.4a6 6 0 0 1 7-8.6l-1.4 5.4a6 6 0 0 1 8.6 7l-5.4-1.4a6 6 0 0 1-7 8.6l1.4-5.4Z"/><path d="M12 12v.01"/>',
   temp: '<path d="M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z"/>',
   // Auswertung & Navigation
   stats: '<path d="M3 3v18h18"/><path d="M7 16v-4M12 16V8M17 16V5"/>',
@@ -1452,7 +1453,7 @@ PAGES.power = {
     <div class="grid g2 mb"><div class="panel"><h2>Strom (10 min)</h2><canvas class="chart tall" id="ch-p-pw"></canvas>${legend([['CPU-Paket W', COL.pkg], ['Gesamt (USV) W', COL.ups]])}<div data-slot="zones"></div></div>
     <div class="panel"><h2>Wer verbraucht wie viel Strom? (geschätzt)</h2><div data-slot="pgroups" data-hold data-grow></div></div></div>
     <div class="panel mb"><h2>Temperaturen</h2><div data-slot="temps"></div></div>
-    <div class="grid g2"><div class="panel"><h2>Lüfter</h2><div data-slot="fans"></div></div><div class="panel"><h2>Grafik (GPU / iGPU)</h2><div data-slot="gpus"></div></div></div>`,
+    <div class="grid g2"><div class="panel"><div class="panel-h">Lüfter<span class="right"><a class="small" href="#fans">Steuern &amp; Regeln →</a></span></div><div data-slot="fans"></div></div><div class="panel"><h2>Grafik (GPU / iGPU)</h2><div data-slot="gpus"></div></div></div>`,
   init() { TARIFF.open = false; TARIFF.bind($('#page')); TARIFF.load(); this.costs(); S.timer = setInterval(() => this.costs(), 60000); },
   async costs() {
     try {
@@ -1683,6 +1684,225 @@ PAGES.history = {
   update() {},
 };
 
+/* ------------------------------------------------------------------ Lüfter & Regeln */
+const OPS_T = { '>': 'über', '>=': 'ab', '<': 'unter', '<=': 'bis', '==': 'gleich', '!=': 'nicht' };
+const CT_T = { pause: 'pausieren', unpause: 'fortsetzen', stop: 'stoppen', start: 'starten', restart: 'neu starten' };
+const ACT_T = [['none', 'nichts tun'], ['fan', 'Lüfter fest auf …'], ['curve', 'Lüfter nach Kurve'], ['notify', 'Nachricht senden'], ['container', 'Container …']];
+const RULE_TPL = {
+  curve: () => ({ name: 'Platten-Kurve', conds: [], then: { type: 'curve', fans: ['*'], m: 'hdd_max', lo: 35, hi: 45, plo: 30, phi: 100 }, else: { type: 'none' }, hold: 0 }),
+  parity: () => ({ name: 'Paritätsprüfung', conds: [{ m: 'parity', op: '==', v: 1 }], then: { type: 'fan', fans: ['*'], pct: 70 }, else: { type: 'none' }, hold: 0 }),
+  hot: () => ({ name: 'Bei Hitze Container pausieren', conds: [{ m: 'hdd_max', op: '>=', v: 48 }], then: { type: 'container', name: FANS.d?.containers?.[0] || '', action: 'pause' }, else: { type: 'container', name: FANS.d?.containers?.[0] || '', action: 'unpause' }, hold: 120 }),
+  ssd: () => ({ name: 'SSD wird heiss', conds: [{ m: 'ssd_max', op: '>', v: 60 }], then: { type: 'notify', text: 'SSD über 60 °C' }, else: { type: 'none' }, hold: 60 }),
+  quiet: () => ({ name: 'Leise, wenn alle Platten schlafen', conds: [{ m: 'spinning', op: '==', v: 0 }, { m: 'cpu_temp', op: '<', v: 60 }], then: { type: 'fan', fans: ['*'], pct: 25 }, else: { type: 'none' }, hold: 300 }),
+};
+const FANS = {
+  d: null, edit: null, idx: null,
+  met(k) { return (this.d?.metrics || []).find((m) => m.key === k) || { key: k, label: k, unit: '', kind: k.startsWith('disk:') ? 'temp' : 'num' }; },
+  fname(id) { if (id === '*') return 'alle gesteuerten Lüfter'; const f = (this.d?.state.fans || []).find((x) => x.id === id); return f ? (f.name || f.label) : id; },
+  val(m, v) { if (v == null) return '–'; if (m.kind === 'bool') return v ? 'ja' : 'nein'; if (m.key === 'hour') return `${n0(v)} Uhr`; return `${n1(v, v % 1 ? 1 : 0)}${m.unit ? ' ' + m.unit : ''}`; },
+  cond(c) { const m = this.met(c.m); if (m.kind === 'bool') return (c.op === '==') === !!c.v ? m.label : `nicht: ${m.label}`; return `${m.label} ${OPS_T[c.op]} ${this.val(m, c.v)}`; },
+  act(a) {
+    if (!a || a.type === 'none') return '<span class="muted">nichts</span>';
+    const fl = (a.fans || []).map((f) => esc(this.fname(f))).join(', ');
+    if (a.type === 'fan') return `<b>${fl}</b> auf ${n0(a.pct)} %`;
+    if (a.type === 'curve') { const m = this.met(a.m); return `<b>${fl}</b> nach ${esc(m.label)}: ${esc(this.val(m, a.lo))} → ${n0(a.plo)} %, ${esc(this.val(m, a.hi))} → ${n0(a.phi)} %`; }
+    if (a.type === 'notify') return `Nachricht „${esc(a.text)}“`;
+    return `Container <b>${esc(a.name)}</b> ${CT_T[a.action] || esc(a.action)}`;
+  },
+};
+
+PAGES.fans = {
+  title: 'Lüfter & Regeln',
+  sub: 'Drehzahlen, Steuerung nach Temperatur und eigene Wenn-dann-Regeln.',
+  mount: () => `<div id="fanpage"><div data-slot="fstat"></div>
+    <div class="panel mb"><div class="panel-h">Lüfter ${info('Die Anschlüsse des Mainboard-Chips. Bei „NAS Pulse steuert“ übernimmt NAS Pulse den Lüfter; sonst bleibt er beim BIOS. Mit „Messen“ fährt NAS Pulse den Lüfter einmal von 100 % bis 10 % durch und zeigt, ab wann er dreht.')}<span class="right" data-slot="fmaster"></span></div>
+      <div id="fan-tbl"><div class="empty">lade…</div></div><div data-slot="fonly"></div></div>
+    <div class="panel mb"><div class="panel-h">Regeln ${info('Wenn eine Bedingung erfüllt ist, gilt „Dann“, sonst „Sonst“. Lüfterwerte gelten, solange die Regel aktiv ist – bei mehreren Regeln für denselben Lüfter gewinnt der höchste Wert. Nachrichten und Container-Aktionen laufen einmal beim Umschalten.')}
+      <span class="right"><select id="rule-tpl" aria-label="Vorlage einfügen"><option value="">Vorlage …</option><option value="curve">Platten-Kurve</option><option value="parity">Paritätsprüfung → mehr Luft</option><option value="quiet">Leise, wenn Platten schlafen</option><option value="hot">Bei Hitze Container pausieren</option><option value="ssd">Warnung: SSD heiss</option></select>
+      <button class="btn small" data-act="fan:new">Neue Regel</button></span></div><div id="rule-edit"></div><div data-slot="rules"></div></div>
+    <div class="panel"><div class="panel-h">Drehzahl-Verlauf <span class="right">${seg('frange', [[3600, '1 h'], [6 * 3600, '6 h'], [86400, '24 h'], [7 * 86400, '7 Tage']], S.fanRange)}</span></div>
+      <figure class="hchart"><figcaption><b>Umdrehungen pro Minute</b><span data-slot="flg"></span></figcaption><canvas class="chart" id="ch-fan"></canvas></figure></div></div>`,
+  init() {
+    FANS.edit = null; FANS.idx = null; this.histOk = false;
+    const root = $('#fanpage');
+    root.addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.id === 'fan-en') return this.master(t);
+      if (t.id === 'rule-tpl') { if (t.value) this.openEditor({ id: '', on: true, any: false, ...RULE_TPL[t.value]() }, null); t.value = ''; return; }
+      if (t.dataset.ron != null) { const rules = structuredClone(FANS.d.rules); rules[+t.dataset.ron].on = t.checked; this.saveRules(rules, t.checked ? 'Regel eingeschaltet' : 'Regel ausgeschaltet'); return; }
+      if (t.matches('[data-rt],[data-rcm]')) { this.readEditor(); this.drawEditor(); }
+    });
+    this.load(); this.loadHist();
+    S.timer = setInterval(() => this.loadHist(), 60000);
+  },
+  async load() {
+    try { FANS.d = await api('/api/fans'); } catch (e) { toast(e.message, true); return; }
+    if (S.page !== 'fans') return;
+    this.drawTable(); this.drawRules(S.snap); if (S.snap) this.update(S.snap);
+  },
+  async master(inp) {
+    try {
+      FANS.d = await api('/api/fans/config', { method: 'POST', body: { enabled: inp.checked } });
+      const n = FANS.d.state.fans.filter((f) => f.managed).length;
+      toast(inp.checked ? (n ? `NAS Pulse steuert jetzt ${n} Lüfter` : 'Eingeschaltet – jetzt bei den Lüftern „NAS Pulse steuert“ wählen und speichern') : 'Ausgeschaltet – die Lüfter gehören wieder dem BIOS');
+    } catch (e) { inp.checked = !inp.checked; toast(e.message, true); }
+  },
+  drawTable() {
+    const el = $('#fan-tbl'), st = FANS.d?.state; if (!el || !st) return;
+    if (!st.available) { el.innerHTML = '<div class="empty">Keine steuerbaren Lüfter-Anschlüsse gefunden – siehe Hinweis oben.</div>'; return; }
+    const dis = (f) => (f.writable ? '' : 'disabled');
+    el.innerHTML = `<div class="tbl-wrap"><table class="utbl fantbl"><thead><tr><th>Anschluss</th><th>Name</th><th class="r">Drehzahl</th><th>Leistung</th><th>Wer steuert</th><th>NAS Pulse steuert</th><th class="r" data-tip="Darunter geht NAS Pulse nie">Minimum</th><th class="r" data-tip="Gilt, wenn keine Regel etwas verlangt">Grundwert</th><th></th></tr></thead><tbody>
+      ${st.fans.map((f) => `<tr data-fid="${esc(f.id)}"><td><b>${esc(f.label)}</b><div class="muted small">${esc(f.chip)} · Kanal ${f.idx}</div></td>
+        <td><input type="text" name="name" value="${esc(f.name)}" placeholder="z. B. Platten vorne" maxlength="40" class="in-w"></td>
+        <td class="r num" data-c="rpm"></td><td data-c="pct"></td><td class="small" data-c="mode"></td>
+        <td><span class="switch"><input type="checkbox" role="switch" name="managed" ${f.managed ? 'checked' : ''} ${dis(f)} aria-label="${esc(f.label)}: NAS Pulse steuert"><i></i></span></td>
+        <td class="r nowrap"><input type="number" name="min_pct" min="0" max="100" value="${n0(f.min_pct)}" class="in-n" ${dis(f)}> %</td>
+        <td class="r nowrap"><input type="number" name="base_pct" min="0" max="100" value="${n0(f.base_pct)}" class="in-n" ${dis(f)}> %</td>
+        <td class="r"><button type="button" class="btn xs" data-act="fan:cal" data-fid="${esc(f.id)}" ${dis(f)}>Messen</button><div class="muted small" data-c="cal"></div></td></tr>`).join('')}
+      </tbody></table></div>
+      <div class="sf-actions"><button type="button" class="btn small primary" data-act="fan:save" ${st.writable ? '' : 'disabled'}>Lüfter speichern</button>
+        <span class="muted small">Minimum 0 % heisst: der Lüfter darf stehen. Ein Lüfter ohne Regel läuft mit dem Grundwert.</span></div>`;
+  },
+  live(s) {
+    const st = s.fanctl; if (!st) return;
+    const by = Object.fromEntries(st.fans.map((f) => [f.id, f]));
+    document.querySelectorAll('#fan-tbl tr[data-fid]').forEach((tr) => {
+      const f = by[tr.dataset.fid]; if (!f) return;
+      const put = (c, h) => { const el = tr.querySelector(`[data-c="${c}"]`); if (el && el._h !== h) { el._h = h; el.innerHTML = h; } };
+      put('rpm', !f.has_rpm ? '<span class="muted" data-tip="Für diesen Kanal gibt es keinen Drehzahlsensor">–</span>' : f.rpm ? `${n0(f.rpm)} U/min` : '<span class="t-warn">steht</span>');
+      put('pct', f.pct != null ? `<div class="cell-bar">${bar(f.pct, 'accent')}<span class="small num">${n0(f.pct)} %</span></div>` : '–');
+      put('mode', (f.calibrating ? tag('wird gemessen …', 'info') : f.mode === 'NAS Pulse' ? `${tag('NAS Pulse', 'acc')}${f.target != null ? `<div class="muted">Ziel ${n0(f.target)} % · ${esc(f.why || '')}</div>` : ''}` : tag(f.mode === 'automatisch' ? 'BIOS (automatisch)' : f.mode))
+        + (f.error ? `<div class="t-crit">${esc(f.error)}</div>` : '') + (f.writable ? '' : '<div class="muted">nur lesbar</div>'));
+      put('cal', f.calib ? (f.calib.spin ? `dreht ab ${n0(f.calib.spin)} % · max ${n0(f.calib.max_rpm)} U/min` : 'keine Drehzahl gemessen') : '');
+    });
+    const known = new Set(st.fans.map((f) => f.label));
+    const only = (s.sensors.fans || []).filter((f) => !known.has(f.label));
+    setSlot('fonly', only.length ? `<div class="muted small" style="margin-top:10px">Nur messbar (kein steuerbarer Anschluss): ${only.map((f) => `${esc(f.label)} <b>${f.rpm ? n0(f.rpm) + ' U/min' : 'steht'}</b>`).join(' · ')}</div>` : '');
+  },
+  status(s) {
+    const st = s.fanctl; if (!st) return;
+    const p = [];
+    if (st.emergency) p.push(`<div class="banner bad">${ico('warn')} <b>Notbremse:</b> ${esc(st.emergency)} – alle gesteuerten Lüfter laufen mit 100 %, bis es wieder kühler ist.</div>`);
+    if (st.reason === 'nochip') p.push('<div class="banner"><b>Keine steuerbaren Lüfter gefunden.</b> Unraid braucht dafür den Treiber des Mainboard-Chips: Plugin <b>Dynamix System Temperature</b> installieren, unter Einstellungen → System Temperature „Detect“ und „Load drivers“ drücken (meist <code>nct6775</code> oder <code>it87</code>). Im BIOS die Lüfteranschlüsse auf <b>PWM</b> stellen. Danach NAS Pulse neu starten.</div>');
+    if (st.reason === 'readonly') p.push('<div class="banner"><b>Lüfter gefunden, aber NAS Pulse darf sie nicht verstellen.</b> In Unraid: Docker → NAS Pulse → Edit → „Show more settings“ → beim Pfad <b>sys</b> auf Edit → Access Mode <b>Read/Write</b> → Apply. Ablesen klappt auch ohne.</div>');
+    if (st.autofan) p.push(`<div class="banner bad">${ico('warn')} <b>Dynamix Auto Fan Control ist eingeschaltet.</b> Zwei Programme sollten nicht dieselben Lüfter steuern – entweder dort ausschalten oder hier nur Lüfter übernehmen, die das Plugin nicht steuert.</div>`);
+    if (st.enabled && !st.emergency) p.push(`<div class="muted small fan-safe">Sicherheitsnetz: Ab ${n0(st.limits.disk)} °C an einer Platte, ${n0(st.limits.nvme)} °C an einer SSD oder ${n0(st.limits.cpu)} °C an der CPU laufen alle gesteuerten Lüfter mit 100 % (Grenzen unter Einstellungen → Alarme). Beim Ausschalten oder Beenden bekommt das BIOS die Lüfter zurück.</div>`);
+    setSlot('fstat', p.join(''));
+    setSlot('fmaster', `<label class="fm"><span class="small">${st.enabled ? 'NAS Pulse steuert' : 'Steuerung aus'}</span><span class="switch"><input type="checkbox" role="switch" id="fan-en" ${st.enabled ? 'checked' : ''} ${st.writable ? '' : 'disabled'} aria-label="Lüftersteuerung durch NAS Pulse"><i></i></span></label>`);
+  },
+  drawRules(s) {
+    if (!FANS.d) return;
+    const rules = FANS.d.rules || [], rs = Object.fromEntries((s?.rules || FANS.d.rule_state || []).map((x) => [x.id, x]));
+    setSlot('rules', (rules.length ? `<div class="rules">${rules.map((r, i) => {
+      const st = rs[r.id] || {}, on = r.on !== false, a = st.active;
+      const status = !on ? 'aus' : a == null ? 'wartet auf Messwerte' : a ? `Dann aktiv · seit ${fmtDur(now() - st.since)}` : r.else.type !== 'none' ? `Sonst aktiv · seit ${fmtDur(now() - st.since)}` : 'Bedingung nicht erfüllt';
+      return `<div class="rule ${on ? '' : 'off'} ${on && a ? 'act' : ''}"><div class="rule-h"><span class="dot ${on && a ? 'ok' : 'idle'}"></span><b>${esc(r.name)}</b><span class="muted small">${status}${st.pending ? ' · schaltet gleich um' : ''}</span>
+        <span class="right"><span class="switch"><input type="checkbox" role="switch" data-ron="${i}" ${on ? 'checked' : ''} aria-label="Regel ${esc(r.name)} ein oder aus"><i></i></span>
+        <button class="btn xs" data-act="fan:edit" data-i="${i}">Bearbeiten</button><button class="btn xs icon ghost" data-act="fan:del" data-i="${i}" aria-label="Regel löschen" data-tip="Regel löschen">${ico('xc')}</button></span></div>
+        <div class="rule-s"><span class="kw">Wenn</span> ${r.conds.length ? r.conds.map((c) => esc(FANS.cond(c))).join(` <span class="kw">${r.any ? 'oder' : 'und'}</span> `) : 'immer'}
+        <span class="kw">dann</span> ${FANS.act(r.then)}${r.else.type !== 'none' ? ` <span class="kw">sonst</span> ${FANS.act(r.else)}` : ''}${r.hold ? ` <span class="muted small">· umschalten frühestens nach ${fmtDur(r.hold)}</span>` : ''}</div>
+        ${st.error ? `<div class="t-crit small">${esc(st.error)}</div>` : ''}</div>`; }).join('')}</div>`
+      : '<div class="empty">Noch keine Regeln. Mit „Neue Regel“ oder einer Vorlage anfangen.</div>')
+      + '<div class="muted small" style="margin-top:10px">Mehrere Regeln für denselben Lüfter: der höchste Wert gewinnt. Temperaturen haben 2 °C Spielraum, damit nichts hin- und herspringt. Container-Aktionen und Nachrichten laufen nur beim Umschalten, nicht direkt nach dem Start.</div>');
+  },
+  openEditor(rule, idx) {
+    FANS.edit = structuredClone(rule); FANS.idx = idx;
+    this.drawEditor();
+    $('#rule-edit')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  },
+  drawEditor() {
+    const el = $('#rule-edit'), r = FANS.edit; if (!el) return;
+    if (!r) { el.innerHTML = ''; return; }
+    const mets = FANS.d.metrics;
+    const mopt = (cur) => mets.map((m) => `<option value="${esc(m.key)}" ${m.key === cur ? 'selected' : ''}>${esc(m.label)}${m.value != null ? ` (jetzt ${esc(FANS.val(m, m.value))})` : ''}</option>`).join('');
+    const cond = (c, j) => { const m = FANS.met(c.m); return `<div class="rc"><select data-f="m" data-rcm aria-label="Messwert">${mopt(c.m)}</select>
+      ${m.kind === 'bool' ? `<select data-f="op" aria-label="Vergleich"><option value="==" ${c.op !== '!=' ? 'selected' : ''}>ist</option><option value="!=" ${c.op === '!=' ? 'selected' : ''}>ist nicht</option></select><input type="hidden" data-f="v" value="1"><span class="small">erfüllt</span>`
+        : `<select data-f="op" aria-label="Vergleich">${Object.entries(OPS_T).map(([o, l]) => `<option value="${o}" ${o === c.op ? 'selected' : ''}>${esc(o)}  ${l}</option>`).join('')}</select><input type="number" step="any" data-f="v" value="${c.v ?? ''}" class="in-n" aria-label="Wert"><span class="muted small">${esc(m.unit)}</span>`}
+      <button type="button" class="btn xs icon ghost" data-act="fan:cdel" data-j="${j}" aria-label="Bedingung entfernen">${ico('xc')}</button></div>`; };
+    const fsel = (a) => `<div class="fsel">${[{ id: '*', label: 'alle gesteuerten' }, ...FANS.d.state.fans.filter((f) => f.writable)].map((f) => `<label class="chk"><input type="checkbox" data-f="fans" value="${esc(f.id)}" ${(a.fans || []).includes(f.id) ? 'checked' : ''}> ${esc(f.id === '*' ? 'alle gesteuerten' : (f.name || f.label))}${f.id !== '*' && !f.managed ? ' <span class="muted small">(nicht übernommen)</span>' : ''}</label>`).join('')}</div>`;
+    const act = (a, br) => {
+      const t = a.type || 'none';
+      let x = `<select data-f="type" data-rt="${br}" aria-label="Aktion">${ACT_T.map(([v, l]) => `<option value="${v}" ${v === t ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+      if (t === 'fan') x += `${fsel(a)}<label class="inl">auf <input type="number" data-f="pct" min="0" max="100" value="${a.pct ?? 60}" class="in-n"> %</label>`;
+      if (t === 'curve') x += `${fsel(a)}<div class="inl">nach <select data-f="m" aria-label="Messwert der Kurve">${mopt(a.m || 'hdd_max')}</select></div>
+        <div class="inl">bei <input type="number" step="any" data-f="lo" value="${a.lo ?? 35}" class="in-n"> → <input type="number" data-f="plo" min="0" max="100" value="${a.plo ?? 30}" class="in-n"> %, bei <input type="number" step="any" data-f="hi" value="${a.hi ?? 45}" class="in-n"> → <input type="number" data-f="phi" min="0" max="100" value="${a.phi ?? 100}" class="in-n"> %, dazwischen gleitend</div>`;
+      if (t === 'notify') x += `<input type="text" data-f="text" maxlength="200" value="${esc(a.text || '')}" placeholder="Text der Nachricht" class="in-w">`;
+      if (t === 'container') x += `<select data-f="name" aria-label="Container">${FANS.d.containers.map((n) => `<option ${n === a.name ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select><select data-f="action" aria-label="Container-Aktion">${Object.entries(CT_T).map(([v, l]) => `<option value="${v}" ${v === a.action ? 'selected' : ''}>${l}</option>`).join('')}</select>${FANS.d.allow_actions ? '' : '<span class="t-warn small">Eingriffe sind ausgeschaltet (Einstellungen → Eingriffe) – wird nicht ausgeführt.</span>'}`;
+      return `<div class="ract" data-br="${br}">${x}</div>`;
+    };
+    el.innerHTML = `<div class="redit"><div class="rrow"><label class="inl"><b>Name</b> <input type="text" id="re-name" maxlength="60" value="${esc(r.name || '')}" class="in-w"></label></div>
+      <div class="rrow"><span class="kw">Wenn</span><select id="re-any" aria-label="Verknüpfung"><option value="0" ${!r.any ? 'selected' : ''}>alle Bedingungen erfüllt sind</option><option value="1" ${r.any ? 'selected' : ''}>eine davon erfüllt ist</option></select></div>
+      <div class="rconds">${r.conds.map(cond).join('') || '<div class="muted small">Keine Bedingung = gilt immer (passt für eine Temperatur-Kurve).</div>'}<button type="button" class="btn xs" data-act="fan:cadd">+ Bedingung</button></div>
+      <div class="rrow"><span class="kw">Dann</span>${act(r.then, 'then')}</div>
+      <div class="rrow"><span class="kw">Sonst</span>${act(r.else, 'else')}</div>
+      <div class="rrow"><label class="inl">Umschalten frühestens nach <input type="number" id="re-hold" min="0" max="86400" value="${r.hold || 0}" class="in-n"> Sekunden</label></div>
+      <div class="sf-actions"><button type="button" class="btn small primary" data-act="fan:rsave">Regel speichern</button><button type="button" class="btn small ghost" data-act="fan:rcancel">Abbrechen</button></div></div>`;
+  },
+  readEditor() {
+    const el = $('#rule-edit .redit'), r = FANS.edit; if (!el || !r) return r;
+    r.name = $('#re-name').value.trim(); r.any = $('#re-any').value === '1'; r.hold = +$('#re-hold').value || 0;
+    r.conds = [...el.querySelectorAll('.rc')].map((row) => {
+      const g = (f) => row.querySelector(`[data-f="${f}"]`)?.value, m = g('m'), kind = FANS.met(m).kind;
+      if (kind === 'bool') return { m, op: g('op') === '!=' ? '!=' : '==', v: 1 };
+      return { m, op: g('op') || '>', v: g('v') === '' || g('v') == null ? null : +g('v') };
+    });
+    for (const br of ['then', 'else']) {
+      const box = el.querySelector(`.ract[data-br="${br}"]`), a = { type: box.querySelector('[data-f="type"]').value };
+      box.querySelectorAll('[data-f]').forEach((inp) => { const f = inp.dataset.f; if (f === 'type') return; if (f === 'fans') { a.fans ||= []; if (inp.checked) a.fans.push(inp.value); return; } a[f] = inp.type === 'number' ? (inp.value === '' ? null : +inp.value) : inp.value; });
+      const old = r[br] || {};
+      if (a.type !== old.type) { if (['fan', 'curve'].includes(a.type) && !a.fans?.length) a.fans = old.fans?.length ? old.fans : ['*']; if (a.type === 'container' && !a.action) a.action = br === 'then' ? 'pause' : 'unpause'; }
+      r[br] = a;
+    }
+    return r;
+  },
+  async saveRules(list, msg = 'Regeln gespeichert') {
+    try { FANS.d = await api('/api/fans/rules', { method: 'POST', body: { rules: list } }); toast(msg); this.drawRules(S.snap); return true; }
+    catch (e) { toast(e.message, true); this.drawRules(S.snap); return false; }
+  },
+  async act(a, d) {
+    const rules = structuredClone(FANS.d?.rules || []);
+    if (a === 'new') return this.openEditor({ id: '', name: 'Neue Regel', on: true, any: false, conds: [{ m: 'hdd_max', op: '>', v: 40 }], then: { type: 'fan', fans: ['*'], pct: 80 }, else: { type: 'none' }, hold: 0 }, null);
+    if (a === 'edit') return this.openEditor(rules[+d.i], +d.i);
+    if (a === 'del') { if (!confirm(`Regel „${rules[+d.i].name}“ löschen?`)) return; rules.splice(+d.i, 1); return this.saveRules(rules, 'Regel gelöscht'); }
+    if (a === 'cadd') { this.readEditor(); FANS.edit.conds.push({ m: 'hdd_max', op: '>', v: 40 }); return this.drawEditor(); }
+    if (a === 'cdel') { this.readEditor(); FANS.edit.conds.splice(+d.j, 1); return this.drawEditor(); }
+    if (a === 'rcancel') { FANS.edit = null; return this.drawEditor(); }
+    if (a === 'rsave') {
+      const r = this.readEditor();
+      if (FANS.idx != null) rules[FANS.idx] = r; else rules.push(r);
+      if (await this.saveRules(rules)) { FANS.edit = null; this.drawEditor(); }
+      return;
+    }
+    if (a === 'save') {
+      const fans = {};
+      document.querySelectorAll('#fan-tbl tr[data-fid]').forEach((tr) => { const g = (n) => tr.querySelector(`[name="${n}"]`);
+        fans[tr.dataset.fid] = { name: g('name').value.trim(), managed: g('managed').checked, min_pct: +g('min_pct').value, base_pct: +g('base_pct').value }; });
+      try { FANS.d = await api('/api/fans/config', { method: 'POST', body: { fans } }); toast(FANS.d.state.enabled ? 'Gespeichert' : 'Gespeichert – die Steuerung oben rechts ist noch aus'); this.drawRules(S.snap); }
+      catch (e) { toast(e.message, true); }
+      return;
+    }
+    if (a === 'cal') {
+      if (!confirm('Der Lüfter wird jetzt ca. 50 Sekunden lang von 100 % bis 10 % durchgefahren und die Drehzahl gemessen. Wird es dabei zu heiss, bricht NAS Pulse ab. Starten?')) return;
+      try { const r = await api('/api/fans/calibrate', { method: 'POST', body: { id: d.fid } }); toast(`Messe … (ca. ${r.seconds} s) – das Ergebnis steht danach in der Tabelle und im Protokoll`); setTimeout(() => S.page === 'fans' && this.load(), (r.seconds + 3) * 1000); }
+      catch (e) { toast(e.message, true); }
+    }
+  },
+  async loadHist() {
+    const fans = (S.snap?.sensors?.fans || []).map((f) => f.label);
+    if (!fans.length) { setSlot('flg', ''); return; }
+    this.histOk = true;
+    try {
+      const h = await api(`/api/history?keys=${fans.map((l) => encodeURIComponent('fan:' + l)).join(',')}&range=${S.fanRange}`);
+      if (S.page !== 'fans') return;
+      const ser = fans.map((l, i) => ({ label: l, color: PAL[i % PAL.length], data: (h.series['fan:' + l] || []).map((p) => [p[0], p[1]]) })).filter((x) => x.data.some((p) => p[1] > 0));
+      const name = (l) => { const f = (FANS.d?.state.fans || []).find((x) => x.label === l); return f?.name ? `${f.name} (${l})` : l; };
+      chart('ch-fan', { gap: Math.max(900, (h.bucket || 0) * 3), fmt: (v) => n0(v) })?.set(ser.map((x) => ({ ...x, label: name(x.label) })));
+      setSlot('flg', legend(ser.map((x) => [name(x.label), x.color])));
+    } catch (e) { console.warn(e); }
+  },
+  update(s) { this.status(s); this.live(s); this.drawRules(s); if (!this.histOk) this.loadHist(); },
+};
+
 /* ------------------------------------------------------------------ Aktionen */
 async function doAction(d) {
   const [kind, act] = d.act.split(':');
@@ -1694,6 +1914,7 @@ async function doAction(d) {
     else if (act === 'logout') { await api('/api/logout', { method: 'POST' }).catch(() => {}); showLogin(); }
     return;
   }
+  if (kind === 'fan') return PAGES.fans.act(act, d);
   if (kind === 'bk') {
     if (act === 'help') return BACKUP.help();
     if (act === 'copy') { const t = $('#bk-url')?.textContent || ''; try { await navigator.clipboard.writeText(t); toast('Adresse kopiert'); } catch { toast('Kopieren nicht möglich – bitte markieren und kopieren', true); } return; }
@@ -1790,7 +2011,7 @@ document.addEventListener('click', (e) => {
 });
 
 /* ------------------------------------------------------------------ Gerüst */
-const NAV = ['overview', 'cpu', 'services', 'processes', 'network', 'unifi', 'storage', 'power', 'stats', 'security', 'history', 'settings'];
+const NAV = ['overview', 'cpu', 'services', 'processes', 'network', 'unifi', 'storage', 'power', 'fans', 'stats', 'security', 'history', 'settings'];
 const PALETTES = [['mono', 'Schwarz-Weiß', ['#121212', '#ffffff', '#d2d2cd']], ['pastel', 'Pastell', ['#a9d2f1', '#a7e1ca', '#f6b4a3', '#f1e08f']],
   ['ocean', 'Ozean', ['#9fcbef', '#9fdce0', '#173f5f']], ['sage', 'Salbei', ['#bfe0c4', '#ece2a8', '#2f6b4f']]];
 const dark = () => document.documentElement.dataset.theme === 'dark';
@@ -1861,6 +2082,7 @@ function onSeg(name, v) {
   else if (name === 'sp') { S.statP = v; PAGES.stats.load(); }
   else if (name === 'sm') { S.statM = v; PAGES.stats.draw(); }
   else if (name === 'range') { S.histRange = +v; PAGES.history.load(); }
+  else if (name === 'frange') { S.fanRange = +v; PAGES.fans.loadHist(); }
 }
 
 function updateChrome(s) {
