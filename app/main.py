@@ -25,16 +25,17 @@ from fastapi.staticfiles import StaticFiles
 from . import security
 from .collectors import (CpuCollector, DiskIoCollector, InternetMonitor, NetCollector, PowerCollector, collect_connections,
                          collect_gpus, collect_memory, collect_sensors, collect_unraid, collect_ups)
-from .config import FIELD, S
+from .config import FIELD, S, mask
 from .dockerapi import DockerMonitor
 from .procs import ProcCollector
 from .store import PERIODS, Alerts, Store, compute_stats, notify
 from .tariff import Tariff
+from .unifi import UniFi, describe_error as unifi_error
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -59,6 +60,8 @@ class Engine:
         self.alerts = Alerts(self.store)
         self.inet = InternetMonitor()
         self.inet.on_event = self.event
+        self.unifi = UniFi()
+        self.unifi.on_event = self.event
         if S.demo:
             from .demo import Demo
             self.demo = Demo()
@@ -95,7 +98,7 @@ class Engine:
 
     # ------------------------------------------------------------------ Schleifen
     async def start(self) -> None:
-        self.tasks = [asyncio.create_task(self._guard(f)) for f in (self.fast_loop, self.docker_loop, self.slow_loop, self.inet_loop, self.security_loop, self.tariff.loop)]
+        self.tasks = [asyncio.create_task(self._guard(f)) for f in (self.fast_loop, self.docker_loop, self.slow_loop, self.inet_loop, self.security_loop, self.tariff.loop, self.unifi.loop)]
 
     async def _guard(self, fn) -> None:
         while True:
@@ -259,6 +262,7 @@ class Engine:
             "procs": sorted(self.all_procs, key=lambda p: -(p["cpu"] + (p["read_bps"] + p["write_bps"]) / 5e6))[:80],
             "security": {k: v for k, v in self.security.items() if k != "logins"},
             "actions_enabled": S.allow_actions, "price_kwh": self.tariff.price(), "currency": self.tariff.currency,
+            "unifi": self.unifi.state,
         }
         snap["groups"] = [{**g, "procs": g["procs"][:6]} for g in groups[:60]]
         snap["insights"] = self.insights(snap, groups)
@@ -367,6 +371,12 @@ class Engine:
              "cpu_temp": snap["sensors"].get("cpu_temp"), "pkg_w": snap["power"].get("cpu_package"),
              "ups_w": snap["power"].get("total_w"), "net_rx": snap["net"]["rx_bps"], "net_tx": snap["net"]["tx_bps"],
              "inet_ms": snap["internet"].get("latency_ms"), "price": snap.get("price_kwh"), "inet_up": 1 if snap["internet"].get("online") else (0 if snap["internet"].get("online") is False else None)}
+        u = snap.get("unifi") or {}
+        if u.get("ok"):  # UniFi: Clients und Internet-Durchsatz (Bit/s → Byte/s wie net_rx)
+            v["u_clients"] = u["clients"]["total"]
+            w = u.get("wan") or {}
+            if w.get("rx_bps") is not None:
+                v["u_wan_rx"], v["u_wan_tx"] = w["rx_bps"] / 8, (w.get("tx_bps") or 0) / 8
         for g in snap["groups"]:
             if g["cpu"] >= 0.3:
                 v[f"g_cpu:{g['name']}"] = g["cpu"]
@@ -599,7 +609,41 @@ async def settings_set(request: Request, body: dict = Body(...)):
     changed = [FIELD[k]["label"] for k in before if k not in errors and getattr(S, k) != before[k]]
     if changed:  # Werte selbst nicht ins Protokoll (Benachrichtigungs-URL enthält oft ein Token)
         engine.store.add_event("info", "audit", "Einstellungen geändert: " + ", ".join(changed))
+    if not S.demo and any(k.startswith("unifi_") and k not in errors for k in changes):
+        asyncio.get_running_loop().create_task(engine.unifi.poll())  # gleich mit den neuen Werten abfragen
     return {**_settings_state(), "errors": errors}
+
+
+@app.get("/api/unifi")
+async def unifi_state(request: Request):
+    require(request)
+    return engine.unifi.state
+
+
+@app.post("/api/settings/unifi-test")
+async def settings_unifi_test(request: Request, body: dict = Body(default={})):
+    """Verbindung prüfen, ohne zu speichern. Leerer oder unveränderter Schlüssel = der gespeicherte."""
+    require_setting(request)
+    if S.demo:
+        from .demo import demo_unifi
+        st = demo_unifi()
+        return {"ok": True, "version": st["version"], "site": st["site"], "devices": len(st["devices"]), "clients": st["clients"]["total"], "classic": True}
+    try:
+        url = S.coerce("unifi_url", str(body.get("url") or S.unifi_url or "").strip())
+        key = str(body.get("key") or "").strip()
+        if not key or key == mask(S.unifi_key):
+            key = S.unifi_key
+        key = S.coerce("unifi_key", key)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not url or not key:
+        raise HTTPException(400, "Adresse und API-Key eintragen")
+    verify = body.get("verify")
+    try:
+        st = await UniFi().fetch(url, key, str(body.get("site") or S.unifi_site or ""), bool(S.unifi_tls_verify if verify is None else verify))
+    except Exception as e:
+        raise HTTPException(502, unifi_error(e))
+    return {"ok": True, "version": st["version"], "site": st["site"], "devices": len(st["devices"]), "clients": st["clients"]["total"], "classic": st["classic"]}
 
 
 @app.post("/api/settings/password")

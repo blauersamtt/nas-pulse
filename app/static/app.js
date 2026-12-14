@@ -87,6 +87,11 @@ const IC = {
   stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
   restart: '<path d="M21 12a9 9 0 1 1-9-9c2.5 0 4.9 1 6.7 2.7L21 8"/><path d="M21 3v5h-5"/>',
   logs: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v5h5M16 13H8M16 17H8M10 9H8"/>',
+  unifi: '<path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/>',
+  router: '<rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6.01 18H6M10.01 18H10M15 10v4M17.84 7.17a4 4 0 0 0-5.66 0M20.66 4.34a8 8 0 0 0-11.31 0"/>',
+  lan: '<rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3M12 12V8"/>',
+  ap: '<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49M7.76 16.24a6 6 0 0 1 0-8.49M19.07 4.93a10 10 0 0 1 0 14.14M4.93 19.07a10 10 0 0 1 0-14.14"/>',
+  plug: '<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/>',
   ext: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   gauge: '<path d="m12 14 4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/>',
   ram: '<path d="M6 19v-3M10 19v-3M14 19v-3M18 19v-3M8 11V9M12 11V9M16 11V9M2 15h20"/><path d="M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v1.1a2 2 0 0 0 0 3.8V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-5.1a2 2 0 0 0 0-3.8z"/>',
@@ -949,6 +954,75 @@ PAGES.network = {
   },
 };
 
+/* ------------------------------------------------------------------ UniFi (nur lesend) */
+const UKIND = { gateway: ['router', 'Gateway'], switch: ['lan', 'Switch'], ap: ['ap', 'Access Point'], other: ['server', 'Gerät'] };
+const mbit = (bps) => (bps == null ? '–' : fmtBits(bps / 8)); // UniFi liefert Bit/s, fmtBits erwartet Byte/s
+const ustat = (l, v, cls = '', sub = '') => `<div class="stat"><div class="l">${l}</div><div class="v ${cls}">${v}</div>${sub ? `<div class="muted small">${sub}</div>` : ''}</div>`;
+const sigCls = (dbm) => (dbm == null ? '' : dbm >= -60 ? 't-ok' : dbm >= -70 ? 't-warn' : 't-crit');
+const UNIFI_SETUP = `<div class="panel mb"><h2>UniFi verbinden</h2>
+  <ol class="steps"><li>In UniFi Network: <b>Einstellungen → Control Plane → Integrations</b>, dort <b>API-Key erstellen</b> und kopieren.</li>
+  <li>In NAS Pulse unter <b>Einstellungen → UniFi</b> die Adresse der UDM eintragen (meist <code>https://192.168.1.1</code>) und den Schlüssel einfügen.</li>
+  <li><b>Verbindung testen</b>, dann <b>Speichern</b>. Nach ein paar Sekunden erscheinen hier Geräte und Clients.</li></ol>
+  <div class="muted small mb">NAS Pulse liest nur – es ändert nichts an deinem Netz. Der Schlüssel bleibt auf dem NAS und wird nie an den Browser geschickt.</div>
+  <a class="btn small primary" href="#settings" data-act="ui:unifi-setup">${ico('settings')} Zu den Einstellungen</a></div>`;
+PAGES.unifi = {
+  title: 'UniFi-Netz',
+  sub: 'Geräte, Clients und Internet deiner UniFi-Konsole – nur lesend, alle 30 Sekunden.',
+  mount: () => `<div data-slot="u-msg"></div><div data-slot="u-stats"></div>
+    <div class="panel mb"><div class="panel-h">Geräte <span class="right" data-slot="u-meta"></span></div><div data-slot="u-devs" data-hold></div></div>
+    <div class="panel"><div class="panel-h"><span data-slot="u-cl-h">Clients</span></div><div data-slot="u-cl" data-hold data-grow></div><div class="muted small" data-slot="u-cl-note"></div></div>`,
+  update(s) {
+    const u = s.unifi || {};
+    if (!u.enabled) {
+      setSlot('u-msg', UNIFI_SETUP); setSlot('u-stats', ''); setSlot('u-meta', '');
+      setSlot('u-devs', '<div class="empty">Noch nicht verbunden</div>'); setSlot('u-cl', '<div class="empty">Noch nicht verbunden</div>'); setSlot('u-cl-note', '');
+      return;
+    }
+    setSlot('u-msg', u.ok === false ? `<div class="banner bad">${ico('warn')} <b>UniFi nicht erreichbar:</b> ${esc(u.error || 'unbekannter Fehler')}${u.devices ? ` <span class="small">– unten der letzte bekannte Stand.</span>` : ''} <a href="#settings" data-act="ui:unifi-setup">Einstellungen prüfen</a></div>` : '');
+    if (!u.devices) { setSlot('u-devs', '<div class="empty">Noch keine Daten</div>'); setSlot('u-cl', ''); return; }
+    const sm = u.summary || {}, c = u.clients || {}, w = u.wan || {};
+    setSlot('u-stats', `<div class="stat-row">
+      ${ustat('Geräte online', `${sm.online}/${sm.total}`, sm.down?.length ? 'crit' : 'ok', sm.down?.length ? 'weg: ' + esc(sm.down.join(', ')) : 'alle erreichbar')}
+      ${ustat('Clients', n0(c.total), '', `${n0(c.wireless)} WLAN · ${n0(c.wired)} Kabel${c.vpn ? ` · ${n0(c.vpn)} VPN` : ''}`)}
+      ${ustat('Internet ↓', mbit(w.rx_bps), '', w.down_mbps ? `Speedtest ${n0(w.down_mbps)} Mbit/s` : 'gerade')}
+      ${ustat('Internet ↑', mbit(w.tx_bps), '', w.up_mbps ? `Speedtest ${n0(w.up_mbps)} Mbit/s` : 'gerade')}
+      ${w.latency_ms != null ? ustat('Latenz (UDM)', n0(w.latency_ms) + ' ms', w.latency_ms > 60 ? 'warn' : '', w.drops ? `${w.drops} Abbrüche gemeldet` : '') : ''}
+      ${w.isp ? ustat('Anbieter', esc(w.isp), '', w.ip ? `<span class="mono">${esc(w.ip)}</span>` : '') : ''}
+      ${ustat('Firmware-Updates', n0(sm.updates), sm.updates ? 'warn' : 'ok', sm.updates ? 'in UniFi einspielen' : 'alles aktuell')}</div>`);
+    const con = (u.console || '').replace(/\/proxy\/network\/?$/, '');
+    setSlot('u-meta', `<span class="muted small">UniFi Network ${esc(u.version || '')} · Site ${esc(u.site || '')} · ${ago(u.ts)}</span>${con ? ` <a class="btn small icon" href="${esc(con)}" target="_blank" rel="noopener" data-tip="UniFi öffnen" aria-label="UniFi öffnen">${ico('ext')}</a>` : ''}`);
+    setSlot('u-devs', `<div class="tbl-wrap"><table class="utbl"><thead><tr><th>Gerät</th><th>Status</th><th>IP</th><th class="r">Clients</th><th>CPU</th><th>RAM</th><th class="r">Uplink ↓ / ↑</th><th class="r">Läuft seit</th><th>Firmware</th></tr></thead><tbody>
+      ${u.devices.map((d) => {
+        const [ic, kt] = UKIND[d.kind] || UKIND.other, on = d.state === 'ONLINE';
+        const radios = (d.radios || []).filter((r) => r.retries != null).map((r) => `<span class="${r.retries > 15 ? 't-warn' : ''}">${n1(r.ghz, r.ghz % 1 ? 1 : 0)} GHz ${n0(r.retries)} %</span>`).join(' · ');
+        return `<tr class="${on ? '' : 'stale'}"><td><div class="name"><span class="picon" data-tip="${kt}">${ico(ic)}</span><div><b>${esc(d.name)}</b><div class="muted small">${esc(d.model || kt)}${radios ? ` · <span data-tip="WLAN-Wiederholungen – hoch heisst Störungen oder schlechter Empfang">Wdh. ${radios}</span>` : ''}</div></div></div></td>
+          <td><span class="dot ${on ? 'ok' : d.state === 'UPDATING' || d.state === 'GETTING_READY' ? 'warn' : 'crit'}"></span> ${esc(d.state_txt)}</td>
+          <td class="mono small">${esc(d.ip || '–')}</td><td class="r">${on ? n0(d.clients) : '–'}</td>
+          <td>${d.cpu != null ? `<div class="cell-bar">${bar(d.cpu)}<span class="num small">${n0(d.cpu)} %</span></div>` : '–'}</td>
+          <td>${d.mem != null ? `<div class="cell-bar">${bar(d.mem, lvl(d.mem, 75, 90))}<span class="num small">${n0(d.mem)} %</span></div>` : '–'}</td>
+          <td class="r small">${d.rx_bps != null ? `${mbit(d.rx_bps)} / ${mbit(d.tx_bps)}` : '–'}</td>
+          <td class="r small">${d.uptime != null ? fmtDur(d.uptime) : '–'}</td>
+          <td class="small"><span class="mono">${esc(d.fw || '–')}</span>${d.fw_update ? ' ' + tag('Update', 'warn') : ''}</td></tr>`;
+      }).join('')}</tbody></table></div>`);
+    const top = c.top || [];
+    if (c.rates) {
+      setSlot('u-cl-h', 'Clients nach Datenverkehr <span class="note">(gerade)</span>');
+      setSlot('u-cl', top.length ? `<div class="tbl-wrap"><table><thead><tr><th>Client</th><th>IP</th><th class="r">Gerade</th><th class="r">Seit Verbindung</th><th>WLAN</th><th class="r">Zufriedenheit</th></tr></thead><tbody>
+        ${top.slice(0, 15).map((x) => `<tr><td><div class="name"><span class="picon" data-tip="${x.type === 'WIRED' ? 'Kabel' : 'WLAN'}">${ico(x.type === 'WIRED' ? 'plug' : 'unifi')}</span><b>${esc(x.name)}</b></div></td>
+          <td class="mono small">${esc(x.ip || '–')}</td><td class="r">${x.rate ? fmtBits(x.rate) : '<span class="muted">ruhig</span>'}</td><td class="r small">${fmtD(x.total)}</td>
+          <td class="small">${x.type === 'WIRED' ? '<span class="muted">Kabel</span>' : `${esc(x.ssid || '')} <span class="${sigCls(x.signal)}">${x.signal != null ? x.signal + ' dBm' : ''}</span>`}</td>
+          <td class="r">${x.satisfaction != null ? pct(x.satisfaction, x.satisfaction >= 80 ? 'low' : x.satisfaction >= 50 ? 'mid' : 'high') : '–'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Keine Clients</div>');
+      setSlot('u-cl-note', 'Signal: ab −60 dBm gut, unter −70 dBm schwach. Zufriedenheit ist UniFis eigene Bewertung der Verbindung.');
+    } else {
+      setSlot('u-cl-h', 'Zuletzt verbundene Clients');
+      setSlot('u-cl', top.length ? `<div class="tbl-wrap"><table><thead><tr><th>Client</th><th>IP</th><th>Über</th><th class="r">Verbunden</th></tr></thead><tbody>
+        ${top.slice(0, 15).map((x) => `<tr><td><div class="name"><span class="picon">${ico(x.type === 'WIRED' ? 'plug' : x.type === 'VPN' || x.type === 'TELEPORT' ? 'security' : 'unifi')}</span><b>${esc(x.name)}</b></div></td>
+          <td class="mono small">${esc(x.ip || '–')}</td><td class="small">${esc(x.via || '–')}</td><td class="r small">${x.since ? ago(Date.parse(x.since) / 1000) : '–'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Keine Clients</div>');
+      setSlot('u-cl-note', 'Datenraten je Client liefert nur die ältere UniFi-Schnittstelle, und die gibt deine Konsole mit dem API-Key nicht heraus. Geräte, Clients und Internet funktionieren trotzdem.');
+    }
+  },
+};
+
 PAGES.storage = {
   title: 'Speicher & Array',
   sub: 'Platten, Parität und wer gerade liest oder schreibt.',
@@ -1088,13 +1162,13 @@ const SETTINGS = {
       inp = `<select id="${id}" name="${f.key}">${f.options.map((o) => `<option value="${esc(o[0])}" ${o[0] === f.value ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>`;
     } else {
       const num = f.type === 'float' || f.type === 'int';
-      inp = `<input type="text" id="${id}" name="${f.key}" value="${esc(this.show(f.value, f))}" ${num ? 'inputmode="decimal"' : ''} autocomplete="off" spellcheck="false" ${f.type === 'url' ? 'placeholder="https://…"' : ''}>${f.unit ? `<span class="unit">${esc(f.unit)}</span>` : ''}`;
+      inp = `<input type="text" id="${id}" name="${f.key}" value="${esc(this.show(f.value, f))}" ${num ? 'inputmode="decimal"' : ''} autocomplete="off" spellcheck="false" ${f.type === 'url' ? 'placeholder="https://…"' : f.type === 'key' ? 'placeholder="API-Key einfügen"' : ''}>${f.unit ? `<span class="unit">${esc(f.unit)}</span>` : ''}`;
     }
     const meta = [];
     if (f.help) meta.push(esc(f.help));
     if (f.locked) meta.push(`<b>${esc(f.locked)}</b>`);
     else if (f.custom) meta.push(`Template: ${esc(this.shown(f.container, f))} <button type="button" class="linkbtn" data-reset="${f.key}">zurücksetzen</button>`);
-    return `<div class="sf ${f.type === 'bool' ? 'sf-bool' : ''} ${f.type === 'url' || f.type === 'list' ? 'sf-wide' : ''}">
+    return `<div class="sf ${f.type === 'bool' ? 'sf-bool' : ''} ${['url', 'list', 'key'].includes(f.type) ? 'sf-wide' : ''}">
       <label class="sf-l" for="${id}">${esc(f.label)}${f.custom ? ' <span class="sf-tag">angepasst</span>' : ''}</label>
       <div class="sf-in">${inp}</div>${meta.length ? `<div class="sf-h">${meta.join(' · ')}</div>` : ''}<div class="sf-err" data-err="${f.key}"></div></div>`;
   },
@@ -1105,7 +1179,8 @@ const SETTINGS = {
   },
   renderGroup(group) {
     const box = $(`#page [data-slot="sg-${group}"]`); if (!box || !this.st) return;
-    box.innerHTML = group === 'notify' ? this.form('notify', '<button class="btn small" type="button" data-ntest>Testnachricht senden</button>') : this.form(group);
+    box.innerHTML = group === 'notify' ? this.form('notify', '<button class="btn small" type="button" data-ntest>Testnachricht senden</button>')
+      : group === 'unifi' ? this.form('unifi', '<button class="btn small" type="button" data-utest>Verbindung testen</button>') : this.form(group);
   },
   renderPw() {
     const box = $('#page [data-slot="sg-pw"]'); if (!box || !this.st) return;
@@ -1119,7 +1194,8 @@ const SETTINGS = {
       <div class="muted small" style="margin-top:10px">Passwort vergessen? Auf dem Server <code>/mnt/user/appdata/nas-pulse/password.json</code> löschen und den Container neu starten – dann gilt wieder das Passwort aus dem Template.</div></form>`;
   },
   renderAll() {
-    ['strom', 'notify', 'actions', 'alerts', 'history', 'internet', 'ups'].forEach((g) => this.renderGroup(g));
+    ['strom', 'unifi', 'notify', 'actions', 'alerts', 'history', 'internet', 'ups'].forEach((g) => this.renderGroup(g));
+    if (S.scrollUnifi) { S.scrollUnifi = false; $('#sg-unifi-panel')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
     this.renderPw();
     setSlot('sg-container', `<div class="kv"><div>Port</div><div>${esc(this.st.container.port)}</div><div>Datenordner im Container</div><div>${esc(this.st.container.data_dir)}</div></div>
       <div class="muted small" style="margin-top:10px">Port, Ordner und Zugriffe auf den Server (Docker, Sensoren, Protokolle) werden im Unraid-Template eingestellt. Alles andere hier gilt sofort und bleibt auch nach Updates erhalten.</div>`);
@@ -1172,6 +1248,17 @@ const SETTINGS = {
     root.addEventListener('click', async (e) => {
       const r = e.target.closest('[data-reset]');
       if (r) { const f = r.closest('.sform'); this.save(f.dataset.group, { [r.dataset.reset]: null }); return; }
+      const ut = e.target.closest('[data-utest]');
+      if (ut) {
+        const f = ut.closest('.sform'), msg = f.querySelector('.sf-msg'), el = f.elements;
+        ut.disabled = true; msg.textContent = 'verbinde…';
+        try {
+          const r = await api('/api/settings/unifi-test', { method: 'POST', body: { url: el.unifi_url.value.trim(), key: el.unifi_key.value.trim(), site: el.unifi_site.value.trim(), verify: el.unifi_tls_verify.checked } });
+          msg.textContent = '';
+          toast(`Verbunden: UniFi Network ${r.version || ''}, Site ${r.site}, ${r.devices} Geräte, ${r.clients} Clients${r.classic ? '' : ' (ohne Datenraten je Client)'}. Jetzt speichern.`);
+        } catch (er) { msg.textContent = ''; toast(er.message, true); } finally { ut.disabled = false; }
+        return;
+      }
       const t = e.target.closest('[data-ntest]');
       if (t) {
         const f = t.closest('.sform'), msg = f.querySelector('.sf-msg');
@@ -1200,6 +1287,7 @@ PAGES.settings = {
   sub: 'Alles, was sonst im Unraid-Template steht – hier geändert gilt es sofort.',
   mount: () => `<div class="panel mb"><div class="panel-h">Strompreis ${info('Schweiz: Tarif deiner Gemeinde automatisch von der ElCom. Sonst gilt der feste Preis.')}<span class="right" data-slot="ttag"></span></div>
       <div data-slot="tariff" class="t-box"><div class="empty">lade…</div></div><div class="sdiv"></div><div data-slot="sg-strom"></div></div>
+    <div class="panel mb" id="sg-unifi-panel"><h2>UniFi ${info('UDM, UDM Pro/SE, UCG oder Cloud Key: Geräte, Clients und Internet auf der Seite „UniFi-Netz“. NAS Pulse liest nur.')}</h2><div data-slot="sg-unifi"><div class="empty">lade…</div></div></div>
     <div class="grid g2 mb"><div class="panel"><h2>Benachrichtigungen</h2><div class="muted small mb">Bei Warnungen (Temperatur, Ausfall, Sicherheit) eine Nachricht aufs Handy.</div><div data-slot="sg-notify"><div class="empty">lade…</div></div></div>
       <div class="panel"><h2>Eingriffe</h2><div data-slot="sg-actions"><div class="empty">lade…</div></div></div></div>
     <div class="panel mb"><h2>Warnschwellen</h2><div data-slot="sg-alerts"><div class="empty">lade…</div></div></div>
@@ -1456,6 +1544,7 @@ async function doAction(d) {
     if (act === 'theme') setTheme(dark() ? 'light' : 'dark');
     else if (act === 'palette') palettePop(!$('#palpop'));
     else if (act === 'pal') { setTheme(null, d.pal); palettePop(false); }
+    else if (act === 'unifi-setup') { S.scrollUnifi = true; if (location.hash === '#settings') SETTINGS.renderAll(); else location.hash = 'settings'; }
     else if (act === 'logout') { await api('/api/logout', { method: 'POST' }).catch(() => {}); showLogin(); }
     return;
   }
@@ -1540,7 +1629,7 @@ document.addEventListener('click', (e) => {
 });
 
 /* ------------------------------------------------------------------ Gerüst */
-const NAV = ['overview', 'cpu', 'services', 'processes', 'network', 'storage', 'power', 'stats', 'security', 'history', 'settings'];
+const NAV = ['overview', 'cpu', 'services', 'processes', 'network', 'unifi', 'storage', 'power', 'stats', 'security', 'history', 'settings'];
 const PALETTES = [['mono', 'Schwarz-Weiß', ['#121212', '#ffffff', '#d2d2cd']], ['pastel', 'Pastell', ['#a9d2f1', '#a7e1ca', '#f6b4a3', '#f1e08f']],
   ['ocean', 'Ozean', ['#9fcbef', '#9fdce0', '#173f5f']], ['sage', 'Salbei', ['#bfe0c4', '#ece2a8', '#2f6b4f']]];
 const dark = () => document.documentElement.dataset.theme === 'dark';
@@ -1625,6 +1714,7 @@ function updateChrome(s) {
   const sc = f.filter((x) => x.severity === 'crit').length;
   setCnt('security', sc || f.filter((x) => x.severity === 'warn').length, !sc);
   setCnt('overview', (s.insights || []).filter((i) => i.severity === 'crit').length);
+  setCnt('unifi', (s.unifi?.summary?.down || []).length + (s.unifi?.enabled && s.unifi.ok === false ? 1 : 0));
 }
 
 function onSnap(s) {

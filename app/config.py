@@ -36,6 +36,11 @@ def _url(v: str) -> str:
     return v
 
 
+def mask(v: str) -> str:
+    """Gespeicherter Schlüssel → Platzhalter für die Oberfläche (letzte 4 Zeichen sichtbar)."""
+    return f"••••••••{v[-4:]}" if v else ""
+
+
 def _hostport(v: str) -> str:
     if v and (":" not in v or not v.rsplit(":", 1)[1].isdigit()):
         raise ValueError("Format Host:Port, z. B. 127.0.0.1:3551")
@@ -78,6 +83,13 @@ FIELDS: list[dict] = [
     {"key": "apcupsd", "env": "NP_APCUPSD", "group": "ups", "label": "apcupsd (Unraid-USV)", "type": "hostport",
      "help": "In Unraid unter Settings → UPS Settings eingebaut. Standard 127.0.0.1:3551"},
     {"key": "nut", "env": "NP_NUT", "group": "ups", "label": "NUT-Server", "type": "hostport", "help": "Nur bei NUT-Plugin, z. B. 127.0.0.1:3493. Leer = aus"},
+    {"key": "unifi_url", "env": "NP_UNIFI_URL", "group": "unifi", "label": "Adresse der UniFi-Konsole", "type": "url",
+     "help": "UDM, UDM Pro/SE, UCG oder Cloud Key, z. B. https://192.168.1.1. Leer = aus"},
+    {"key": "unifi_key", "env": "NP_UNIFI_KEY", "group": "unifi", "label": "API-Key", "type": "key", "mask": True,
+     "help": "In UniFi Network: Einstellungen → Control Plane → Integrations → API-Key erstellen. NAS Pulse liest nur, es ändert nichts"},
+    {"key": "unifi_site", "env": "NP_UNIFI_SITE", "group": "unifi", "label": "Site", "type": "opt", "help": "Leer = die erste (bei einer UDM gibt es meist nur eine)"},
+    {"key": "unifi_tls_verify", "env": "NP_UNIFI_TLS_VERIFY", "group": "unifi", "label": "Zertifikat prüfen", "type": "bool",
+     "help": "Aus lassen, solange die Konsole ihr eigenes Zertifikat nutzt (Standard)"},
 ]
 FIELD = {f["key"]: f for f in FIELDS}
 
@@ -116,6 +128,12 @@ class Settings:
         self.dns_test = _env("NP_DNS_TEST", "cloudflare.com")
         self.public_ip_url = _env("NP_PUBLIC_IP_URL", "https://api.ipify.org")
         self.speedtest_url = _env("NP_SPEEDTEST_URL", "https://speed.cloudflare.com")
+
+        # UniFi-Konsole (nur lesend, offizielle Network-API mit API-Key)
+        self.unifi_url = _env("NP_UNIFI_URL", "")
+        self.unifi_key = _env("NP_UNIFI_KEY", "")
+        self.unifi_site = _env("NP_UNIFI_SITE", "")
+        self.unifi_tls_verify = _env("NP_UNIFI_TLS_VERIFY", "0") == "1"
 
         # Benachrichtigung (ntfy, Gotify, Discord)
         self.notify_url = _env("NP_NOTIFY_URL", "")
@@ -183,6 +201,10 @@ class Settings:
             raise ValueError("ungültige Auswahl")
         if t == "url":
             return _url(v)
+        if t == "key":
+            if any(ch.isspace() for ch in v) or not v.isascii() or len(v) > 200:
+                raise ValueError("nur Buchstaben, Ziffern und Zeichen ohne Leerzeichen, höchstens 200")
+            return v
         if t == "hostport":
             return _hostport(v)
         if t == "str" and not v:
@@ -210,6 +232,8 @@ class Settings:
                 self.overrides.pop(k, None)
                 setattr(self, k, self.env_values[k])
                 continue
+            if FIELD[k].get("mask") and v == mask(getattr(self, k)):
+                continue  # Platzhalter unverändert zurückgeschickt
             try:
                 self._set(k, v)
             except (ValueError, TypeError) as e:
@@ -223,7 +247,10 @@ class Settings:
         out = []
         for f in FIELDS:
             k = f["key"]
-            out.append({**f, "value": getattr(self, k), "container": self.env_values[k], "custom": k in self.overrides, "locked": self.locked(k)})
+            val, cont = getattr(self, k), self.env_values[k]
+            if f.get("mask"):  # Schlüssel nie an den Browser geben
+                val, cont = mask(val), mask(cont)
+            out.append({**f, "value": val, "container": cont, "custom": k in self.overrides, "locked": self.locked(k)})
         return out
 
     # ------------------------------------------------------------ Passwort

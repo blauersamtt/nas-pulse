@@ -370,3 +370,57 @@ class Demo:
             self.mem_limits.pop(name, None)
             return "RAM-Begrenzung aufgehoben"
         raise RuntimeError("Unbekannte Aktion")
+
+
+# ---------------------------------------------------------------- UniFi (Demo)
+_UDEV = [  # Name, Modell, Art, IP, Firmware, Update?, Grund-CPU, RAM
+    ("Dream Machine", "UDM", "gateway", "192.168.1.1", "4.1.13", False, 14, 61),
+    ("Switch Büro", "USW-Lite-8-PoE", "switch", "192.168.1.20", "7.1.26", True, 4, 38),
+    ("Switch Wohnzimmer", "USW-Flex-Mini", "switch", "192.168.1.21", "2.1.6", False, 2, 30),
+    ("AP Wohnzimmer", "U6-Lite", "ap", "192.168.1.30", "6.6.77", False, 9, 52),
+    ("AP Obergeschoss", "U6-Pro", "ap", "192.168.1.31", "6.6.77", False, 11, 49),
+    ("AP Garten", "U6-Mesh", "ap", "192.168.1.32", "6.6.65", True, 0, 0),
+]
+_UCL = [("Fernseher Wohnzimmer", "WIRELESS", 4.1e6), ("NAS (Tower)", "WIRED", 2.6e6), ("Laptop", "WIRELESS", 1.1e6),
+        ("iPhone", "WIRELESS", 3.2e5), ("Spielkonsole", "WIRED", 2.4e5), ("Pixel 9", "WIRELESS", 1.4e5),
+        ("Drucker", "WIRELESS", 0), ("Home Assistant", "WIRED", 6.0e4), ("Saugroboter", "WIRELESS", 2.0e3), ("Sonos Küche", "WIRELESS", 1.2e4)]
+
+
+def demo_unifi() -> dict:
+    t = time.time()
+    hour = time.localtime(t).tm_hour + time.localtime(t).tm_min / 60
+    evening = max(0.0, math.sin((hour - 14) / 10 * math.pi)) if 14 <= hour <= 24 else 0.0
+    garden_down = int(t // 900) % 4 == 3  # alle Stunde 15 Minuten weg – zeigt die Ausfall-Darstellung
+    rnd = random.Random(int(t // 30))
+    devices, ids = [], {}
+    for i, (name, model, kind, ip, fw, upd, cpu, mem) in enumerate(_UDEV):
+        down = name == "AP Garten" and garden_down
+        did = f"demo-{i}"
+        ids[name] = did
+        devices.append({"id": did, "name": name, "model": model, "kind": kind, "state": "OFFLINE" if down else "ONLINE",
+                        "state_txt": "offline" if down else "online", "ip": ip, "mac": f"74:ac:b9:00:00:{i:02x}", "fw": fw, "fw_update": upd,
+                        "uptime": None if down else int(86400 * (12 - i) + t % 86400), "cpu": None if down else round(cpu + rnd.uniform(-2, 6) + 8 * evening, 1),
+                        "mem": None if down else round(mem + rnd.uniform(-1, 1), 1), "load": None if down else round(0.2 + rnd.random() * 0.6, 2),
+                        "tx_bps": None if down else int((0.4 + 8 * evening) * 1e6 * rnd.uniform(0.6, 1.3)),
+                        "rx_bps": None if down else int((2 + 60 * evening) * 1e6 * rnd.uniform(0.6, 1.3)),
+                        "radios": [] if kind != "ap" or down else [{"ghz": 2.4, "retries": round(rnd.uniform(3, 14), 1)}, {"ghz": 5, "retries": round(rnd.uniform(1, 6), 1)}],
+                        "clients": 0})
+    per = {"AP Wohnzimmer": 11, "AP Obergeschoss": 9, "AP Garten": 0 if garden_down else 3, "Switch Büro": 6, "Switch Wohnzimmer": 4, "Dream Machine": 2}
+    for d in devices:
+        d["clients"] = per.get(d["name"], 0)
+    gw = devices[0]
+    top = []
+    for name, typ, base in _UCL:
+        rate = int(base * (0.3 + 1.4 * evening) * rnd.uniform(0.5, 1.5))
+        top.append({"name": name, "ip": f"192.168.1.{100 + len(top)}", "type": typ, "rate": rate, "total": int(base * 9000 + len(top) * 3e8),
+                    "ssid": "Zuhause" if typ == "WIRELESS" else None, "signal": rnd.randint(-72, -45) if typ == "WIRELESS" else None,
+                    "satisfaction": rnd.randint(78, 100)})
+    top.sort(key=lambda x: (-x["rate"], -x["total"]))
+    total = sum(per.values())
+    return {"enabled": True, "ok": True, "error": None, "ts": t, "version": "9.4.19", "site": "Default", "classic": True, "console": "https://192.168.1.1/proxy/network",
+            "devices": devices,
+            "wan": {"rx_bps": gw["rx_bps"], "tx_bps": gw["tx_bps"], "isp": "Demo-Provider", "latency_ms": rnd.randint(7, 14),
+                    "down_mbps": 940.2, "up_mbps": 98.7, "drops": 1, "status": "ok"},
+            "summary": {"online": sum(d["state"] == "ONLINE" for d in devices), "total": len(devices),
+                        "down": [d["name"] for d in devices if d["state"] == "OFFLINE"], "updates": sum(d["fw_update"] for d in devices)},
+            "clients": {"total": total, "wired": 12, "wireless": total - 13, "vpn": 1, "top": top, "rates": True}}

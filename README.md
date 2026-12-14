@@ -12,6 +12,7 @@ Monitoring-Container für Unraid. Eine Weboberfläche, die zeigt:
 - **Strom** – CPU-Paket per Intel RAPL, Gesamtverbrauch über USV (apcupsd oder NUT) oder CPU + eingestellter Rest, Kosten heute/Woche/Monat/Jahr mit Hochrechnung, *geschätzter* Verbrauch pro Container/Dienst
 - **Temperaturen & Lüfter** – alle Sensoren (coretemp, NVMe, Mainboard, GPU), Plattentemperaturen aus Unraid
 - **Netzwerk** – jede Schnittstelle mit Auslastung, wer verbunden ist (SMB/NFS/SSH), offene Ports, Traffic je Container
+- **UniFi** – UDM, UDM Pro/SE, UCG oder Cloud Key: alle Geräte mit Status, CPU, RAM, Firmware-Updates, Clients je Access Point und Switch, Internet-Durchsatz, Latenz, Anbieter, Clients nach Datenverkehr; Meldung, wenn ein Gerät ausfällt. Nur lesend, über den offiziellen API-Key
 - **Internet** – Online-Status, Latenz, Paketverlust, DNS, öffentliche IP, Ausfälle, Speedtest
 - **Speicher** – Array-Status, jede Platte (Temperatur, Fehler, Belegung), Live-Lese-/Schreibraten, Paritätsprüfung mit Restzeit
 - **Wer verbraucht was** – jeder Prozess wird seinem Docker-Container, seiner VM oder dem Unraid-Dienst zugeordnet
@@ -104,6 +105,10 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 | `NP_TARIFF_CATEGORY` | `H4` | ElCom-Verbrauchsprofil H1–H8 |
 | `NP_VAT` | `8.1` | MWST in %, wird auf den ElCom-Tarif aufgeschlagen |
 | `NP_CURRENCY` | – | Leer = CHF mit Gemeinde, sonst €; oder fest `CHF`/`EUR` |
+| `NP_UNIFI_URL` | – | Adresse der UniFi-Konsole, z. B. `https://192.168.1.1` (geht auch in der Oberfläche) |
+| `NP_UNIFI_KEY` | – | API-Key aus UniFi Network → Control Plane → Integrations |
+| `NP_UNIFI_SITE` | – | Site-Name, leer = die erste |
+| `NP_UNIFI_TLS_VERIFY` | `0` | `1` = Zertifikat der Konsole prüfen |
 | `NP_ALLOW_ACTIONS` | `1` | `0` = nur anzeigen, keine Eingriffe |
 | `NP_NOTIFY_URL` | – | ntfy (`https://ntfy.sh/thema`), Gotify (`https://host/message?token=…`) oder Discord-Webhook |
 | `NP_ALERT_CPU_TEMP` | `90` | Alarm ab CPU-Temperatur (°C) |
@@ -117,6 +122,14 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 | `NP_HISTORY_DAYS` | `7` | Aufbewahrung des Verlaufs |
 | `NP_INTERVAL` | `2` | Aktualisierung in Sekunden |
 | `NP_DEMO` | `0` | `1` = Demo-Daten (zum Ausprobieren ohne Unraid) |
+
+## UniFi einbinden
+
+1. In UniFi Network: **Einstellungen → Control Plane → Integrations → API-Key erstellen** und kopieren.
+2. In NAS Pulse: **Einstellungen → UniFi** die Adresse der Konsole (z. B. `https://192.168.1.1`) eintragen und den Schlüssel einfügen.
+3. **Verbindung testen**, dann **Speichern**. Die Seite **UniFi-Netz** zeigt Geräte, Clients und Internet.
+
+NAS Pulse nutzt die offizielle Network-Schnittstelle (UniFi Network ab Version 9) und liest nur. Der Schlüssel liegt in `settings.json` im Datenordner und wird nie an den Browser geschickt. Datenraten je Client, Latenz und Anbieter kommen aus der älteren Schnittstelle der Konsole; gibt sie die mit dem API-Key nicht heraus, fehlen nur diese Werte. Die UDM nutzt ein selbst ausgestelltes Zertifikat, darum ist „Zertifikat prüfen“ standardmässig aus.
 
 ## Strompreis automatisch (Schweiz)
 
