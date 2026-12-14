@@ -12,6 +12,7 @@ from datetime import datetime
 
 import httpx
 
+from .i18n import L
 from .util import Rate, read
 
 log = logging.getLogger("naspulse")
@@ -37,6 +38,21 @@ def fmt_bytes(b: int) -> str:
     gb = b / 1024 ** 3
     return f"{gb:.1f} GB".replace(".0 GB", " GB") if gb >= 1 else f"{b / 1024 ** 2:.0f} MB"
 
+
+# Rückmeldungen nach Container-Aktionen (werden als „<Name> <Text>“ angezeigt; auch vom Demo-Modus genutzt)
+def action_done(action: str) -> str:
+    return {"start": L("gestartet", "started"), "stop": L("gestoppt", "stopped"), "restart": L("neu gestartet", "restarted"),
+            "pause": L("pausiert", "paused"), "unpause": L("fortgesetzt", "resumed")}[action]
+
+
+def cpu_limited(cpus) -> str:
+    return L(f"auf {cpus} CPU-Kerne begrenzt", f"limited to {cpus} CPU cores")
+
+
+def mem_limited(size: str) -> str:
+    return L(f"auf {size} RAM begrenzt", f"limited to {size} RAM")
+
+
 class DockerMonitor:
     def __init__(self, sock: str) -> None:
         self.sock = sock
@@ -44,7 +60,7 @@ class DockerMonitor:
         self.client = httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=sock), base_url="http://docker",
                                         timeout=15) if self.available else None
         self.containers: list[dict] = []
-        self.error: str | None = None if self.available else "Docker-Socket nicht gemountet"
+        self.error: str | None = None if self.available else L("Docker-Socket nicht gemountet", "Docker socket not mounted")
         self._inspect: dict = {}
         self._prev_cpu: dict = {}
         self._prev_state: dict = {}
@@ -65,7 +81,7 @@ class DockerMonitor:
         try:
             lst = await self._get("/containers/json", all="true")
         except Exception as e:
-            self.error = f"Docker nicht erreichbar: {e}"
+            self.error = L(f"Docker nicht erreichbar: {e}", f"Docker unreachable: {e}")
             return self.containers
         self.error = None
         now = time.time()
@@ -173,17 +189,21 @@ class DockerMonitor:
             return
         if prev[0] == "running" and c["state"] == "exited":
             if c["oom_killed"]:
-                self.on_event("crit", "container", f"Container {c['name']} wurde wegen Speichermangel beendet (OOM)")
+                self.on_event("crit", "container", L(f"Container {c['name']} wurde wegen Speichermangel beendet (OOM)",
+                                                     f"Container {c['name']} was killed due to out of memory (OOM)"))
             elif c["exit_code"] not in (0, None, 143, 137):
-                self.on_event("warn", "container", f"Container {c['name']} unerwartet beendet (Exit-Code {c['exit_code']})")
+                self.on_event("warn", "container", L(f"Container {c['name']} unerwartet beendet (Exit-Code {c['exit_code']})",
+                                                     f"Container {c['name']} exited unexpectedly (exit code {c['exit_code']})"))
             else:
-                self.on_event("info", "container", f"Container {c['name']} gestoppt")
+                self.on_event("info", "container", L(f"Container {c['name']} gestoppt", f"Container {c['name']} stopped"))
         elif prev[0] != "running" and c["state"] == "running":
-            self.on_event("info", "container", f"Container {c['name']} gestartet")
+            self.on_event("info", "container", L(f"Container {c['name']} gestartet", f"Container {c['name']} started"))
         if c["health"] == "unhealthy" and prev[1] != "unhealthy":
-            self.on_event("warn", "container", f"Container {c['name']} ist 'unhealthy' (Healthcheck schlägt fehl)")
+            self.on_event("warn", "container", L(f"Container {c['name']} ist 'unhealthy' (Healthcheck schlägt fehl)",
+                                                 f"Container {c['name']} is 'unhealthy' (health check failing)"))
         if c["restart_count"] and prev[2] is not None and c["restart_count"] > prev[2]:
-            self.on_event("warn", "container", f"Container {c['name']} wurde neu gestartet (Neustarts: {c['restart_count']})")
+            self.on_event("warn", "container", L(f"Container {c['name']} wurde neu gestartet (Neustarts: {c['restart_count']})",
+                                                 f"Container {c['name']} was restarted (restarts: {c['restart_count']})"))
 
     async def top_map(self) -> dict[int, str]:
         """Fallback-Zuordnung PID -> Container über 'docker top'."""
@@ -207,34 +227,34 @@ class DockerMonitor:
 
     async def action(self, cid: str, action: str, cpus: float | None = None, mem: int | None = None) -> str:
         if not self.client:
-            raise RuntimeError("Docker nicht verfügbar")
+            raise RuntimeError(L("Docker nicht verfügbar", "Docker not available"))
         if cid == self.self_id and action in ("stop", "pause", "limit", "memlimit"):
-            raise RuntimeError("NAS Pulse kann sich nicht selbst stoppen, pausieren oder begrenzen")
+            raise RuntimeError(L("NAS Pulse kann sich nicht selbst stoppen, pausieren oder begrenzen",
+                                 "NAS Pulse cannot stop, pause or limit itself"))
         if action in ("start", "stop", "restart", "pause", "unpause"):
             params = {"t": "20"} if action in ("stop", "restart") else {}
             r = await self.client.post(f"/containers/{cid}/{action}", params=params, timeout=90)
             if r.status_code not in (204, 304):
                 raise RuntimeError(r.json().get("message", r.text) if r.content else str(r.status_code))
-            return {"start": "gestartet", "stop": "gestoppt", "restart": "neu gestartet", "pause": "pausiert",
-                    "unpause": "fortgesetzt"}[action]
+            return action_done(action)
         if action in ("limit", "unlimit"):
             nano = int(float(cpus or 0) * 1e9) if action == "limit" else 0
             if action == "limit" and nano < 1e8:
-                raise RuntimeError("Mindestens 0.1 CPU-Kerne")
+                raise RuntimeError(L("Mindestens 0.1 CPU-Kerne", "At least 0.1 CPU cores"))
             r = await self.client.post(f"/containers/{cid}/update", json={"NanoCpus": nano})
             if r.status_code != 200:
                 raise RuntimeError(r.json().get("message", r.text))
             self._inspect.pop(cid, None)
-            return f"auf {cpus} CPU-Kerne begrenzt" if action == "limit" else "CPU-Begrenzung aufgehoben"
+            return cpu_limited(cpus) if action == "limit" else L("CPU-Begrenzung aufgehoben", "CPU limit removed")
         if action == "memlimit":
             b = int(mem or 0)
             if b < 64 * 1024 * 1024:
-                raise RuntimeError("Mindestens 64 MB")
+                raise RuntimeError(L("Mindestens 64 MB", "At least 64 MB"))
             # Swap-Grenze immer mitsetzen (wie „docker update -m“: 2× RAM), sonst lehnt Docker je nach
             # bisherigem Wert ab („Memory limit should be smaller than already set memoryswap limit“)
             await self._update(cid, {"Memory": b, "MemorySwap": 2 * b})
             self._inspect.pop(cid, None)
-            return f"auf {fmt_bytes(b)} RAM begrenzt"
+            return mem_limited(fmt_bytes(b))
         if action == "memunlimit":
             try:
                 await self._update(cid, {"Memory": -1, "MemorySwap": -1})
@@ -243,8 +263,8 @@ class DockerMonitor:
                 await self._update(cid, {"MemorySwap": -1})
                 await self._update(cid, {"Memory": -1})
             self._inspect.pop(cid, None)
-            return "RAM-Begrenzung aufgehoben"
-        raise RuntimeError("Unbekannte Aktion")
+            return L("RAM-Begrenzung aufgehoben", "RAM limit removed")
+        raise RuntimeError(L("Unbekannte Aktion", "Unknown action"))
 
     async def logs(self, cid: str, tail: int = 300) -> str:
         if not self.client:

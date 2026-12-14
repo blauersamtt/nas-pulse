@@ -29,6 +29,7 @@ from .hoststore import collect_storage, host_kind, os_name, smart_linux
 from .collectors import (CpuCollector, DiskIoCollector, InternetMonitor, NetCollector, PowerCollector, collect_connections,
                          collect_gpus, collect_memory, collect_sensors, collect_unraid, collect_ups)
 from .config import FIELD, S, mask
+from .i18n import L, Txt, lang, norm, server_lang, tr, use_request_lang
 from .dockerapi import DockerMonitor
 from .procs import ProcCollector
 from .store import PERIODS, Alerts, Store, compute_stats, notify
@@ -44,7 +45,7 @@ from .rules import RuleEngine, metric_list, metrics as rule_metrics, validate as
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -60,7 +61,7 @@ def _fmt_dur(s: float | None) -> str:
         return f"{s // 60} min"
     if s < 86400:
         return f"{s // 3600} h {s % 3600 // 60:02d} min"
-    return f"{s // 86400} T {s % 86400 // 3600} h"
+    return f"{s // 86400} {L('T', 'd')} {s % 86400 // 3600} h"
 
 
 class Engine:
@@ -138,7 +139,7 @@ class Engine:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                log.exception("Schleife %s abgestürzt – Neustart in 5 s", fn.__name__)
+                log.exception(L("Schleife %s abgestürzt – Neustart in 5 s", "Loop %s crashed – restarting in 5 s"), fn.__name__)
                 await asyncio.sleep(5)
 
     def _collect_fast(self) -> dict:
@@ -172,7 +173,7 @@ class Engine:
             demands = self.rules.evaluate(m) if ready else {}
             await asyncio.to_thread(self.fans.tick, m, demands)
         except Exception:
-            log.exception("Lüfter/Regeln fehlgeschlagen")
+            log.exception(L("Lüfter/Regeln fehlgeschlagen", "Fans/rules failed"))
         self.fans.patch_sensors(self.snap.get("sensors") or {})
         self.snap["fanctl"] = self.fans.state
         self.snap["rules"] = self.rules.view()
@@ -181,7 +182,7 @@ class Engine:
         """Container-Aktion für Regeln. Nichts tun, wenn der Container schon im gewünschten Zustand ist."""
         c = next((c for c in self.containers if c["name"] == name), None)
         if not c:
-            raise RuntimeError(f"Container {name} nicht gefunden")
+            raise RuntimeError(L(f"Container {name} nicht gefunden", f"Container {name} not found"))
         need = {"stop": ("running", "paused", "restarting"), "start": ("exited", "created", "dead"),
                 "pause": ("running",), "unpause": ("paused",), "restart": ("running",)}[action]
         if c["state"] not in need:
@@ -218,7 +219,7 @@ class Engine:
                 try:  # SMART, Schlafen/Aufwachen, Speicher-Prognose
                     await asyncio.to_thread(self.diskwatch.update, self.slow.get("unraid"), self.snap)
                 except Exception:
-                    log.exception("Plattenauswertung fehlgeschlagen")
+                    log.exception(L("Plattenauswertung fehlgeschlagen", "Disk analysis failed"))
             await asyncio.sleep(10)
 
     async def inet_loop(self) -> None:
@@ -231,9 +232,12 @@ class Engine:
 
     async def security_loop(self) -> None:
         await asyncio.sleep(8)
-        while True:
-            await self.run_security()
-            await asyncio.sleep(300)
+        last, lang_at = 0.0, None
+        while True:  # alle 5 Minuten, und sofort neu, wenn sich die Server-Sprache ändert
+            if time.time() - last >= 300 or server_lang() != lang_at:
+                lang_at, last = server_lang(), time.time()
+                await self.run_security()
+            await asyncio.sleep(5)
 
     async def run_security(self) -> dict:
         if self.demo:
@@ -369,73 +373,95 @@ class Engine:
         top_txt = ", ".join(f"{g['name']} ({g['cpu']:.0f} %)" for g in top)
         t, crit = sens.get("cpu_temp"), sens.get("cpu_crit") or 100
         if t and t >= crit - 3:
-            out.append({"severity": "crit", "title": f"CPU am Temperaturlimit ({t:.0f} °C) – sie drosselt sich",
-                        "detail": f"Bei {crit:.0f} °C schützt sich die CPU, indem sie den Takt senkt. Hauptlast: {top_txt or '–'}.",
-                        "tip": "Kühler-Montage/Wärmeleitpaste prüfen, Power-Limits (PL1/PL2) im BIOS auf z. B. 125 W begrenzen oder die Hauptlast drosseln."})
+            out.append({"severity": "crit", "title": L(f"CPU am Temperaturlimit ({t:.0f} °C) – sie drosselt sich",
+                                                       f"CPU at its temperature limit ({t:.0f} °C) – it is throttling"),
+                        "detail": L(f"Bei {crit:.0f} °C schützt sich die CPU, indem sie den Takt senkt. Hauptlast: {top_txt or '–'}.",
+                                    f"At {crit:.0f} °C the CPU protects itself by lowering its clock speed. Main load: {top_txt or '–'}."),
+                        "tip": L("Kühler-Montage/Wärmeleitpaste prüfen, Power-Limits (PL1/PL2) im BIOS auf z. B. 125 W begrenzen oder die Hauptlast drosseln.",
+                                 "Check the cooler mounting/thermal paste, limit the power limits (PL1/PL2) in the BIOS to e.g. 125 W, or throttle the main load.")})
         elif cpu.get("throttling"):
-            out.append({"severity": "warn", "title": "CPU drosselt wegen Hitze",
-                        "detail": f"Thermal-Throttling erkannt. Hauptlast: {top_txt or '–'}.", "tip": "Kühlung prüfen."})
+            out.append({"severity": "warn", "title": L("CPU drosselt wegen Hitze", "CPU is throttling due to heat"),
+                        "detail": L(f"Thermal-Throttling erkannt. Hauptlast: {top_txt or '–'}.", f"Thermal throttling detected. Main load: {top_txt or '–'}."),
+                        "tip": L("Kühlung prüfen.", "Check the cooling.")})
         ur = (snap["disks"] or {}).get("unraid")
         if ur and ur["parity"]["active"]:
             p = ur["parity"]
-            out.append({"severity": "info", "title": f"{p['label']} läuft – {p['pct']:.1f} %" + (" (pausiert)" if p["paused"] else ""),
-                        "detail": "Alle Array-Platten werden komplett gelesen. Das erzeugt IO-Last und macht Zugriffe langsamer."
-                        + (f" Geschwindigkeit {p['speed_bps'] / 1e6:.0f} MB/s." if p.get("speed_bps") else "")
-                        + (f" Bisher {p['errors']} Fehler." if p.get("errors") else ""),
-                        "tip": "Pausieren/Abbrechen in Unraid unter Main → Array Operation.", "progress": p["pct"], "eta_s": p["eta_s"], "prio": 50})
+            out.append({"severity": "info", "title": L(f"{p['label']} läuft – {p['pct']:.1f} %", f"{p['label']} running – {p['pct']:.1f} %")
+                        + (L(" (pausiert)", " (paused)") if p["paused"] else ""),
+                        "detail": L("Alle Array-Platten werden komplett gelesen. Das erzeugt IO-Last und macht Zugriffe langsamer.",
+                                    "All array disks are read completely. This creates IO load and slows down access.")
+                        + (L(f" Geschwindigkeit {p['speed_bps'] / 1e6:.0f} MB/s.", f" Speed {p['speed_bps'] / 1e6:.0f} MB/s.") if p.get("speed_bps") else "")
+                        + (L(f" Bisher {p['errors']} Fehler.", f" {p['errors']} errors so far.") if p.get("errors") else ""),
+                        "tip": L("Pausieren/Abbrechen in Unraid unter Main → Array Operation.", "Pause/cancel in Unraid under Main → Array Operation."),
+                        "progress": p["pct"], "eta_s": p["eta_s"], "prio": 50})
         if cpu.get("iowait", 0) >= 15:
             io_top = sorted(groups, key=lambda g: -(g["read_bps"] + g["write_bps"]))[:2]
-            out.append({"severity": "warn", "title": f"System wartet auf Festplatten (IO-Wait {cpu['iowait']:.0f} %)",
-                        "detail": "Die CPU ist nicht wirklich ausgelastet, sondern wartet auf langsame Datenträger. Größte Leser/Schreiber: "
+            out.append({"severity": "warn", "title": L(f"System wartet auf Festplatten (IO-Wait {cpu['iowait']:.0f} %)",
+                                                       f"System is waiting for disks (IO wait {cpu['iowait']:.0f} %)"),
+                        "detail": L("Die CPU ist nicht wirklich ausgelastet, sondern wartet auf langsame Datenträger. Größte Leser/Schreiber: ",
+                                    "The CPU isn't really busy, it is waiting for slow drives. Biggest readers/writers: ")
                         + (", ".join(f"{g['name']} ({(g['read_bps'] + g['write_bps']) / 1e6:.0f} MB/s)" for g in io_top) or "–"),
-                        "tip": "Typisch bei Mover, Paritätsprüfung oder vielen gleichzeitigen Zugriffen auf Array-Platten."})
+                        "tip": L("Typisch bei Mover, Paritätsprüfung oder vielen gleichzeitigen Zugriffen auf Array-Platten.",
+                                 "Typical during the mover, a parity check or many simultaneous accesses to array disks.")})
         for g in groups[:15]:
             for e in g["explanations"]:
                 if g["cpu"] < 2 and (g["read_bps"] + g["write_bps"]) < 3e6 and e.get("sev") != "crit" and not e.get("progress"):
                     continue
                 det = e["detail"]
                 if e.get("gpu"):
-                    det += " Nutzt bereits die GPU (Hardware-Beschleunigung)."
+                    det += L(" Nutzt bereits die GPU (Hardware-Beschleunigung).", " Already uses the GPU (hardware acceleration).")
                 if e.get("file"):
-                    det += f" Aktuelle Datei: {e['file']}."
+                    det += L(f" Aktuelle Datei: {e['file']}.", f" Current file: {e['file']}.")
                 out.append({"severity": e.get("sev", "info"), "title": e["title"], "detail": det, "tip": e.get("tip", ""),
                             "group": g["key"], "group_name": g["name"], "group_kind": g["kind"], "cpu": g["cpu"], "cpu_cores": g["cpu_cores"],
                             "power_w": g.get("power_w"), "progress": e.get("progress"), "eta_s": e.get("eta_s"),
                             "pid": e.get("pid"), "ctime": e.get("ctime"), "proc": e.get("proc"), "container": g.get("container")})
         if mem["available"] / max(1, mem["total"]) < 0.1:
             mtop = sorted(groups, key=lambda g: -g["mem"])[:3]
-            out.append({"severity": "warn", "title": f"Arbeitsspeicher fast voll ({mem['percent']:.0f} %)",
-                        "detail": "Größte Verbraucher: " + ", ".join(f"{g['name']} ({g['mem'] / 2**30:.1f} GB)" for g in mtop),
-                        "tip": "Speicherlimits für Container setzen (Extra Parameters: --memory=4G)."})
+            out.append({"severity": "warn", "title": L(f"Arbeitsspeicher fast voll ({mem['percent']:.0f} %)", f"Memory almost full ({mem['percent']:.0f} %)"),
+                        "detail": L("Größte Verbraucher: ", "Biggest consumers: ") + ", ".join(f"{g['name']} ({g['mem'] / 2**30:.1f} GB)" for g in mtop),
+                        "tip": L("Speicherlimits für Container setzen (Extra Parameters: --memory=4G).",
+                                 "Set memory limits for containers (Extra Parameters: --memory=4G).")})
         elif mem.get("zfs_arc") and mem["zfs_arc"] > mem["total"] * 0.3:
-            out.append({"severity": "info", "title": f"ZFS-Cache belegt {mem['zfs_arc'] / 2**30:.1f} GB RAM",
-                        "detail": "Das ist gewollt: Der ARC-Cache beschleunigt Zugriffe und gibt Speicher frei, wenn Programme ihn brauchen.", "tip": ""})
+            out.append({"severity": "info", "title": L(f"ZFS-Cache belegt {mem['zfs_arc'] / 2**30:.1f} GB RAM", f"ZFS cache uses {mem['zfs_arc'] / 2**30:.1f} GB RAM"),
+                        "detail": L("Das ist gewollt: Der ARC-Cache beschleunigt Zugriffe und gibt Speicher frei, wenn Programme ihn brauchen.",
+                                    "This is intended: the ARC cache speeds up access and frees memory when programs need it."), "tip": ""})
         for nic in snap["net"]["ifaces"]:
             if not nic["virtual"] and (nic.get("util_pct") or 0) >= 80:
                 ntop = sorted(groups, key=lambda g: -(g.get("net_rx_bps", 0) + g.get("net_tx_bps", 0)))[:2]
                 smb = snap["net"]["connections"].get("smb_clients") or []
-                out.append({"severity": "warn", "title": f"Netzwerk {nic['name']} ausgelastet ({nic['util_pct']:.0f} %)",
-                            "detail": f"↓ {nic['rx_bps'] * 8 / 1e6:.0f} Mbit/s, ↑ {nic['tx_bps'] * 8 / 1e6:.0f} Mbit/s bei {nic['speed_mbps']} Mbit/s Leitung."
-                            + (" Container: " + ", ".join(g["name"] for g in ntop if g.get("net_rx_bps", 0) + g.get("net_tx_bps", 0) > 1e6) if ntop else "")
-                            + (" SMB-Clients: " + ", ".join(c["ip"] for c in smb) if smb else ""), "tip": ""})
+                rx, tx = f"{nic['rx_bps'] * 8 / 1e6:.0f}", f"{nic['tx_bps'] * 8 / 1e6:.0f}"
+                out.append({"severity": "warn", "title": L(f"Netzwerk {nic['name']} ausgelastet ({nic['util_pct']:.0f} %)",
+                                                           f"Network {nic['name']} saturated ({nic['util_pct']:.0f} %)"),
+                            "detail": L(f"↓ {rx} Mbit/s, ↑ {tx} Mbit/s bei {nic['speed_mbps']} Mbit/s Leitung.",
+                                        f"↓ {rx} Mbit/s, ↑ {tx} Mbit/s on a {nic['speed_mbps']} Mbit/s link.")
+                            + (L(" Container: ", " Containers: ") + ", ".join(g["name"] for g in ntop if g.get("net_rx_bps", 0) + g.get("net_tx_bps", 0) > 1e6) if ntop else "")
+                            + (L(" SMB-Clients: ", " SMB clients: ") + ", ".join(c["ip"] for c in smb) if smb else ""), "tip": ""})
         inet = snap["internet"]
         if inet.get("online") is False:
-            out.append({"severity": "crit", "title": "Kein Internet",
-                        "detail": "Router erreichbar – Problem liegt beim Anbieter/Modem." if (inet.get("gateway") or {}).get("ms") else "Auch der Router antwortet nicht – lokales Netzwerkproblem.",
+            out.append({"severity": "crit", "title": L("Kein Internet", "No internet"),
+                        "detail": L("Router erreichbar – Problem liegt beim Anbieter/Modem.", "Router reachable – the problem is with the provider/modem.")
+                        if (inet.get("gateway") or {}).get("ms") else
+                        L("Auch der Router antwortet nicht – lokales Netzwerkproblem.", "The router doesn't respond either – local network problem."),
                         "tip": ""})
         elif (inet.get("latency_ms") or 0) > 150 or (inet.get("loss_pct") or 0) > 5:
-            out.append({"severity": "warn", "title": f"Internet langsam ({inet.get('latency_ms')} ms, {inet.get('loss_pct')} % Verlust)",
-                        "detail": "Hohe Latenz oder Paketverlust. Häufige Ursache: Upload ausgelastet (Torrent, Backup, Plex-Fernzugriff).", "tip": ""})
+            out.append({"severity": "warn", "title": L(f"Internet langsam ({inet.get('latency_ms')} ms, {inet.get('loss_pct')} % Verlust)",
+                                                       f"Internet slow ({inet.get('latency_ms')} ms, {inet.get('loss_pct')} % loss)"),
+                        "detail": L("Hohe Latenz oder Paketverlust. Häufige Ursache: Upload ausgelastet (Torrent, Backup, Plex-Fernzugriff).",
+                                    "High latency or packet loss. Common cause: saturated upload (torrent, backup, Plex remote access)."), "tip": ""})
         crit_sec = [f for f in self.security.get("findings", []) if f["severity"] == "crit"]
         for f in crit_sec[:2]:
             out.append({"severity": "crit", "title": f["title"], "detail": f["detail"], "tip": f["fix"], "link": "security"})
         if not out:
-            out.append({"severity": "ok", "title": "Alles ruhig", "detail": f"Keine auffällige Last. CPU {cpu['total']:.0f} %, RAM {mem['percent']:.0f} %.", "tip": ""})
+            out.append({"severity": "ok", "title": L("Alles ruhig", "All quiet"),
+                        "detail": L(f"Keine auffällige Last. CPU {cpu['total']:.0f} %, RAM {mem['percent']:.0f} %.",
+                                    f"No unusual load. CPU {cpu['total']:.0f} %, RAM {mem['percent']:.0f} %."), "tip": ""})
         order = {"crit": 0, "warn": 1, "info": 2, "ok": 3}
         out.sort(key=lambda i: (order.get(i["severity"], 2), -(i.get("prio") or i.get("cpu") or 0)))
         for i in out:
             if i.get("eta_s"):
-                i["eta_text"] = "noch ca. " + _fmt_dur(i["eta_s"])
+                d = _fmt_dur(i["eta_s"])
+                i["eta_text"] = L(f"noch ca. {d}", f"about {d} left")
         return out[:14]
 
     def history_values(self, snap: dict) -> dict:
@@ -521,19 +547,19 @@ def _ws_authed(ws: WebSocket) -> bool:
 
 def require(request: Request, write: bool = False) -> None:
     if not authed(request):
-        raise HTTPException(401, "Nicht angemeldet")
+        raise HTTPException(401, L("Nicht angemeldet", "Not signed in"))
     if write:
         if request.headers.get("x-np") != "1":
-            raise HTTPException(403, "CSRF-Schutz")
+            raise HTTPException(403, L("CSRF-Schutz", "CSRF protection"))
         if not S.allow_actions:
-            raise HTTPException(403, "Eingriffe sind ausgeschaltet (Einstellungen → Eingriffe)")
+            raise HTTPException(403, L("Eingriffe sind ausgeschaltet (Einstellungen → Eingriffe)", "Actions are turned off (Settings → Actions)"))
 
 
 def require_setting(request: Request) -> None:
     """Einstellungen ändern: angemeldet + CSRF-Header, unabhängig davon, ob Eingriffe erlaubt sind."""
     require(request)
     if request.headers.get("x-np") != "1":
-        raise HTTPException(403, "CSRF-Schutz")
+        raise HTTPException(403, L("CSRF-Schutz", "CSRF protection"))
 
 
 # ====================================================================== App
@@ -544,10 +570,12 @@ engine = Engine()
 async def lifespan(app):
     if S.password_generated:
         log.warning("=" * 60)
-        log.warning("NAS Pulse Passwort (automatisch erzeugt): %s", S.password)
-        log.warning("Eigenes Passwort in NAS Pulse unter Einstellungen oder über NP_PASSWORD setzen.")
+        log.warning(L("NAS Pulse Passwort (automatisch erzeugt): %s", "NAS Pulse password (generated automatically): %s"), S.password)
+        log.warning(L("Eigenes Passwort in NAS Pulse unter Einstellungen oder über NP_PASSWORD setzen.",
+                      "Set your own password in NAS Pulse under Settings or via NP_PASSWORD."))
         log.warning("=" * 60)
-    engine.store.add_event("info", "system", f"NAS Pulse {VERSION} gestartet" + (" (Demo-Modus)" if S.demo else ""))
+    engine.store.add_event("info", "system", L(f"NAS Pulse {VERSION} gestartet", f"NAS Pulse {VERSION} started")
+                           + (L(" (Demo-Modus)", " (demo mode)") if S.demo else ""))
     await engine.start()
     yield
     for t in engine.tasks:
@@ -562,6 +590,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 @app.middleware("http")
 async def headers(request: Request, call_next):
+    use_request_lang(request.headers.get("x-np-lang"))
     resp = await call_next(request)
     resp.headers["X-Frame-Options"] = "SAMEORIGIN"
     resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -589,7 +618,7 @@ def _build_source() -> bytes:
     import tarfile
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name in ("LICENSE", "README.md", "Dockerfile", "requirements.txt", "app", "unraid"):
+        for name in ("LICENSE", "README.md", "README.de.md", "Dockerfile", "requirements.txt", "app", "unraid"):
             p = ROOT / name
             if p.exists():
                 tar.add(p, arcname=f"nas-pulse-{VERSION}/{name}",
@@ -622,7 +651,7 @@ async def health():
 async def me(request: Request):
     ok = authed(request)
     return {"auth": ok, "link": True, "name": (engine.snap.get("host") or {}).get("name") if ok else None, "demo": S.demo, "version": VERSION,
-            "password_generated": S.password_generated}
+            "password_generated": S.password_generated, "lang": norm(S.lang)}
 
 
 # ====================================================================== App-Erkennung
@@ -669,14 +698,14 @@ async def login(request: Request, body: dict = Body(...)):
     fails = [t for t in _fails.get(ip, []) if now - t < 600]
     _fails[ip] = fails
     if len(fails) >= 5:
-        raise HTTPException(429, "Zu viele Fehlversuche – 10 Minuten warten")
+        raise HTTPException(429, L("Zu viele Fehlversuche – 10 Minuten warten", "Too many failed attempts – wait 10 minutes"))
     if not S.check_password(str(body.get("password", ""))):
         fails.append(now)
-        engine.store.add_event("warn", "audit", f"Fehlgeschlagener Login bei NAS Pulse von {ip}")
+        engine.store.add_event("warn", "audit", L(f"Fehlgeschlagener Login bei NAS Pulse von {ip}", f"Failed sign-in to NAS Pulse from {ip}"))
         await asyncio.sleep(1)
-        raise HTTPException(401, "Falsches Passwort")
+        raise HTTPException(401, L("Falsches Passwort", "Wrong password"))
     _fails.pop(ip, None)
-    engine.store.add_event("info", "audit", f"Login bei NAS Pulse von {ip}")
+    engine.store.add_event("info", "audit", L(f"Login bei NAS Pulse von {ip}", f"Sign-in to NAS Pulse from {ip}"))
     resp = JSONResponse({"ok": True})
     resp.set_cookie("np_session", make_token(), max_age=30 * 86400, httponly=True, samesite="strict",
                     secure=request.url.scheme == "https")
@@ -700,12 +729,12 @@ async def settings_set(request: Request, body: dict = Body(...)):
     require_setting(request)
     changes = body.get("changes")
     if not isinstance(changes, dict) or not changes:
-        raise HTTPException(400, "Keine Änderungen")
+        raise HTTPException(400, L("Keine Änderungen", "No changes"))
     before = {k: getattr(S, k, None) for k in changes if k in FIELD}
     errors = S.update(changes)
-    changed = [FIELD[k]["label"] for k in before if k not in errors and getattr(S, k) != before[k]]
+    changed = [str(FIELD[k]["label"]) for k in before if k not in errors and getattr(S, k) != before[k]]
     if changed:  # Werte selbst nicht ins Protokoll (Benachrichtigungs-URL enthält oft ein Token)
-        engine.store.add_event("info", "audit", "Einstellungen geändert: " + ", ".join(changed))
+        engine.store.add_event("info", "audit", L("Einstellungen geändert: ", "Settings changed: ") + ", ".join(changed))
     if not S.demo and "plug_url" in changes and "plug_url" not in errors:
         asyncio.get_running_loop().create_task(engine.plug.poll())
     if not S.demo and "modem_url" in changes and "modem_url" not in errors:
@@ -728,7 +757,7 @@ async def settings_modem_test(request: Request, body: dict = Body(default={})):
         except ValueError as e:
             raise HTTPException(400, str(e))
         if not url:
-            raise HTTPException(400, "Adresse des Modems eintragen, z. B. http://192.168.1.1")
+            raise HTTPException(400, L("Adresse des Modems eintragen, z. B. http://192.168.1.1", "Enter the modem address, e.g. http://192.168.1.1"))
         try:
             st = await fetch_modem(url)
         except Exception as e:
@@ -748,7 +777,7 @@ async def settings_plug_test(request: Request, body: dict = Body(default={})):
     except ValueError as e:
         raise HTTPException(400, str(e))
     if not url:
-        raise HTTPException(400, "Adresse der Steckdose eintragen, z. B. http://192.168.1.50")
+        raise HTTPException(400, L("Adresse der Steckdose eintragen, z. B. http://192.168.1.50", "Enter the smart plug address, e.g. http://192.168.1.50"))
     try:
         d = await fetch_plug(url)
     except Exception as e:
@@ -762,7 +791,7 @@ async def backup_ping(request: Request, token: str, job: str, status: str = "ok"
     """Ohne Anmeldung: das geheime Token in der Adresse ist der Schlüssel (für Skripte und Backup-Programme).
     Duplicacy Web schickt per POST einen JSON-Bericht – Ergebnis, Dateien und Grössen werden daraus übernommen."""
     if not hmac.compare_digest(token.encode(), engine.backups.token.encode()):
-        raise HTTPException(404, "Unbekannt")
+        raise HTTPException(404, L("Unbekannt", "Unknown"))
     ok, info = status.lower() not in ("fail", "failed", "error", "1"), None
     if request.method == "POST":
         body = (await request.body())[:65536]
@@ -790,15 +819,19 @@ async def backups_get(request: Request):
 async def backups_delete(request: Request, job: str):
     require_setting(request)
     engine.backups.delete(job)
-    engine.store.add_event("info", "audit", f"Backup-Überwachung „{job[:40]}“ entfernt")
+    engine.store.add_event("info", "audit", L(f"Backup-Überwachung „{job[:40]}“ entfernt", f"Backup monitoring “{job[:40]}” removed"))
     return {"jobs": engine.backups.view()}
 
 
 # ====================================================================== Mehrere Server
+def _no_remote() -> HTTPException:
+    return HTTPException(404, L("Diesen Server gibt es nicht (mehr)", "This server doesn't exist (anymore)"))
+
+
 def _remote(rid: str) -> dict:
     it = engine.remotes.get(rid)
     if not it:
-        raise HTTPException(404, "Diesen Server gibt es nicht (mehr)")
+        raise _no_remote()
     return it
 
 
@@ -815,10 +848,14 @@ async def remotes_add(request: Request, body: dict = Body(...)):
         it = await engine.remotes.add(str(body.get("name") or ""), str(body.get("url") or ""), str(body.get("key") or ""),
                                       rid=body.get("id") or None)
     except KeyError:
-        raise HTTPException(404, "Diesen Server gibt es nicht (mehr)")
+        raise _no_remote()
     except ValueError as e:
         raise HTTPException(400, str(e))
-    engine.store.add_event("info", "audit", f"Server „{it['name']}“ {'geändert' if body.get('id') else 'hinzugefügt'} ({it['url']})")
+    if body.get("id"):
+        msg = L(f"Server „{it['name']}“ geändert ({it['url']})", f"Server “{it['name']}” changed ({it['url']})")
+    else:
+        msg = L(f"Server „{it['name']}“ hinzugefügt ({it['url']})", f"Server “{it['name']}” added ({it['url']})")
+    engine.store.add_event("info", "audit", msg)
     return {"items": engine.remotes.public()}
 
 
@@ -827,7 +864,7 @@ async def remotes_delete(request: Request, rid: str):
     require_setting(request)
     it = _remote(rid)
     engine.remotes.delete(rid)
-    engine.store.add_event("info", "audit", f"Server „{it['name']}“ entfernt")
+    engine.store.add_event("info", "audit", L(f"Server „{it['name']}“ entfernt", f"Server “{it['name']}” removed"))
     return {"items": engine.remotes.public()}
 
 
@@ -840,7 +877,7 @@ async def linkkey_get(request: Request):
 @app.post("/api/linkkey/rotate")
 async def linkkey_rotate(request: Request):
     require_setting(request)
-    engine.store.add_event("info", "audit", "Zugangsschlüssel für andere NAS Pulse neu erzeugt")
+    engine.store.add_event("info", "audit", L("Zugangsschlüssel für andere NAS Pulse neu erzeugt", "Access key for other NAS Pulse instances regenerated"))
     return {"key": engine.remotes.rotate()}
 
 
@@ -854,16 +891,19 @@ async def remote_proxy(request: Request, rid: str, path: str):
     require(request)
     it = _remote(rid)
     if ".." in path or path.startswith(("/", "login", "logout", "hb/", "remotes", "linkkey")) or "\\" in path:
-        raise HTTPException(400, "Nicht erlaubt")
+        raise HTTPException(400, L("Nicht erlaubt", "Not allowed"))
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP}
     headers.update(engine.remotes.headers(it))
     try:
         r = await engine.remotes.client.request(request.method, f"{it['url']}/api/{path}", params=request.query_params,
                                                 content=await request.body(), headers=headers)
     except httpx.HTTPError as e:
-        raise HTTPException(502, f"Server „{it['name']}“ nicht erreichbar ({type(e).__name__})")
+        n = it["name"]
+        raise HTTPException(502, L(f"Server „{n}“ nicht erreichbar ({type(e).__name__})", f"Server “{n}” unreachable ({type(e).__name__})"))
     if r.status_code == 401:
-        raise HTTPException(502, f"Server „{it['name']}“: Zugangsschlüssel stimmt nicht mehr – unter Einstellungen → Server neu eintragen")
+        n = it["name"]
+        raise HTTPException(502, L(f"Server „{n}“: Zugangsschlüssel stimmt nicht mehr – unter Einstellungen → Server neu eintragen",
+                                   f"Server “{n}”: the access key no longer matches – add it again under Settings → Servers"))
     keep = {k: v for k, v in r.headers.items() if k.lower() in ("content-type", "content-disposition", "cache-control")}
     return Response(content=r.content, status_code=r.status_code, headers=keep)
 
@@ -917,21 +957,26 @@ async def fans_config(request: Request, body: dict = Body(...)):
         try:
             mn, base = float(v.get("min_pct", 30)), float(v.get("base_pct", 50))
         except (TypeError, ValueError):
-            raise HTTPException(400, "Minimum und Grundwert müssen Zahlen sein") from None
+            raise HTTPException(400, L("Minimum und Grundwert müssen Zahlen sein", "Minimum and base value must be numbers")) from None
         if not (0 <= mn <= 100 and 0 <= base <= 100):
-            raise HTTPException(400, "Minimum und Grundwert: 0 bis 100 %")
+            raise HTTPException(400, L("Minimum und Grundwert: 0 bis 100 %", "Minimum and base value: 0 to 100 %"))
         if v.get("managed") and not ch["writable"]:
-            raise HTTPException(400, f"{ch['label']} ist nicht schreibbar")
+            raise HTTPException(400, L(f"{ch['label']} ist nicht schreibbar", f"{ch['label']} is not writable"))
         cur = f.cfg["fans"].setdefault(fid, {})
         cur.update(name=str(v.get("name") or "").strip()[:40], managed=bool(v.get("managed")), min_pct=mn, base_pct=max(base, mn))
         f.errors.pop(fid, None)
     if "enabled" in body:
         en = bool(body["enabled"])
         if en and not any(c["writable"] for c in f.channels):
-            raise HTTPException(400, "Die Lüfter sind nicht schreibbar – zuerst im Container-Template den Pfad „sys“ auf Read/Write stellen")
+            raise HTTPException(400, L("Die Lüfter sind nicht schreibbar – zuerst im Container-Template den Pfad „sys“ auf Read/Write stellen",
+                                       "The fans are not writable – first set the path “sys” to Read/Write in the container template"))
         if en != f.cfg["enabled"]:
             ip = request.client.host if request.client else "?"
-            engine.store.add_event("info", "audit", f"Lüftersteuerung {'eingeschaltet' if en else 'ausgeschaltet – Lüfter zurück ans BIOS'} (von {ip})")
+            if en:
+                msg = L(f"Lüftersteuerung eingeschaltet (von {ip})", f"Fan control turned on (from {ip})")
+            else:
+                msg = L(f"Lüftersteuerung ausgeschaltet – Lüfter zurück ans BIOS (von {ip})", f"Fan control turned off – fans handed back to the BIOS (from {ip})")
+            engine.store.add_event("info", "audit", msg)
         f.cfg["enabled"] = en
     f.save()
     await asyncio.to_thread(f.tick, rule_metrics(engine.snap), engine.rules.evaluate(rule_metrics(engine.snap)))
@@ -957,15 +1002,16 @@ async def fans_calibrate(request: Request, body: dict = Body(...)):
     fid = str(body.get("id") or "")
     ch = engine.fans.ch(fid)
     if not ch or not ch["writable"]:
-        raise HTTPException(400, "Lüfter nicht steuerbar")
+        raise HTTPException(400, L("Lüfter nicht steuerbar", "Fan cannot be controlled"))
     if engine.fans.calibrating:
-        raise HTTPException(409, "Es wird schon ein Lüfter gemessen")
+        raise HTTPException(409, L("Es wird schon ein Lüfter gemessen", "A fan is already being measured"))
 
     async def run():
         try:
             await engine.fans.calibrate(fid, lambda: rule_metrics(engine.snap))
         except Exception as e:  # noqa: BLE001
-            engine.event("warn", "fans", f"Messen abgebrochen ({engine.fans.title(fid)}): {e}")
+            t = engine.fans.title(fid)
+            engine.event("warn", "fans", L(f"Messen abgebrochen ({t}): {e}", f"Measurement aborted ({t}): {e}"))
     asyncio.get_running_loop().create_task(run())
     await asyncio.sleep(0.05)
     return {"ok": True, "seconds": 10 if S.demo else 50}
@@ -1003,7 +1049,7 @@ async def settings_unifi_test(request: Request, body: dict = Body(default={})):
     except ValueError as e:
         raise HTTPException(400, str(e))
     if not url or not key:
-        raise HTTPException(400, "Adresse und API-Key eintragen")
+        raise HTTPException(400, L("Adresse und API-Key eintragen", "Enter the address and API key"))
     verify = body.get("verify")
     try:
         st = await UniFi().fetch(url, key, str(body.get("site") or S.unifi_site or ""), bool(S.unifi_tls_verify if verify is None else verify))
@@ -1016,15 +1062,16 @@ async def settings_unifi_test(request: Request, body: dict = Body(default={})):
 async def settings_password(request: Request, body: dict = Body(...)):
     require_setting(request)
     if S.demo:
-        raise HTTPException(400, "Im Demo-Modus nicht möglich")
+        raise HTTPException(400, L("Im Demo-Modus nicht möglich", "Not possible in demo mode"))
     cur, new = str(body.get("current", "")), str(body.get("new", ""))
     if not S.check_password(cur):
         await asyncio.sleep(1)
-        raise HTTPException(400, "Das aktuelle Passwort stimmt nicht")
+        raise HTTPException(400, L("Das aktuelle Passwort stimmt nicht", "The current password is wrong"))
     if len(new) < 8 or len(new) > 200:
-        raise HTTPException(400, "Das neue Passwort braucht mindestens 8 Zeichen")
+        raise HTTPException(400, L("Das neue Passwort braucht mindestens 8 Zeichen", "The new password needs at least 8 characters"))
     S.set_password(new)
-    engine.store.add_event("info", "audit", "Passwort von NAS Pulse geändert, andere Anmeldungen abgemeldet")
+    engine.store.add_event("info", "audit", L("Passwort von NAS Pulse geändert, andere Anmeldungen abgemeldet",
+                                              "NAS Pulse password changed, other sessions signed out"))
     resp = JSONResponse({"ok": True})  # neue Sitzung für dieses Gerät, alle anderen sind damit abgemeldet
     resp.set_cookie("np_session", make_token(), max_age=30 * 86400, httponly=True, samesite="strict",
                     secure=request.url.scheme == "https")
@@ -1038,10 +1085,10 @@ async def settings_notify_test(request: Request, body: dict = Body(default={})):
     try:
         url = S.coerce("notify_url", url)
     except ValueError as e:
-        raise HTTPException(400, f"Adresse {e}")
-    err = await notify("NAS Pulse", "Testnachricht – Benachrichtigungen funktionieren.", "info", url=url)
+        raise HTTPException(400, L(f"Adresse {e}", f"URL {e}"))
+    err = await notify("NAS Pulse", L("Testnachricht – Benachrichtigungen funktionieren.", "Test message – notifications are working."), "info", url=url)
     if err:
-        raise HTTPException(502, f"Nicht angekommen: {err}")
+        raise HTTPException(502, L(f"Nicht angekommen: {err}", f"Not delivered: {err}"))
     return {"ok": True}
 
 
@@ -1084,11 +1131,11 @@ async def top(request: Request, range: int = 86400):
 
 def _stats(period: str, d: str | None) -> dict:
     if period not in PERIODS:
-        raise HTTPException(400, "Zeitraum: day, week, month oder year")
+        raise HTTPException(400, L("Zeitraum: day, week, month oder year", "Period: day, week, month or year"))
     try:
         day = date.fromisoformat(d) if d else date.today()
     except ValueError:
-        raise HTTPException(400, "Datum im Format JJJJ-MM-TT")
+        raise HTTPException(400, L("Datum im Format JJJJ-MM-TT", "Date in the format YYYY-MM-DD"))
     return compute_stats(engine.store, period, day, S.power_extra_w, engine.tariff.price())
 
 
@@ -1119,11 +1166,15 @@ async def stats_csv(request: Request, period: str = "month", d: str | None = Non
     require(request)
     r = await asyncio.to_thread(_stats, period, d)
     cur = engine.tariff.currency
-    head = ["Zeitraum", "Start", "CPU Ø %", "CPU max %", "RAM Ø %", "Temp Ø °C", "Temp max °C", "Leistung Ø W", "Energie kWh",
-            f"Kosten {cur}", "Empfangen GB", "Gesendet GB", "Internet verfügbar %", "Latenz Ø ms", "Messabdeckung %"]
+    if lang() == "en":
+        head = ["Period", "Start", "CPU avg %", "CPU max %", "RAM avg %", "Temp avg °C", "Temp max °C", "Power avg W", "Energy kWh",
+                f"Cost {cur}", "Received GB", "Sent GB", "Internet available %", "Latency avg ms", "Coverage %"]
+    else:
+        head = ["Zeitraum", "Start", "CPU Ø %", "CPU max %", "RAM Ø %", "Temp Ø °C", "Temp max °C", "Leistung Ø W", "Energie kWh",
+                f"Kosten {cur}", "Empfangen GB", "Gesendet GB", "Internet verfügbar %", "Latenz Ø ms", "Messabdeckung %"]
     fmt = lambda v, k=1: "" if v is None else f"{v:.{k}f}"  # noqa: E731
     lines = [";".join(head)]
-    for b in r["buckets"] + [{**r["total"], "label": "Summe " + r["label"], "start": r["start"]}]:
+    for b in r["buckets"] + [{**r["total"], "label": L("Summe ", "Total ") + str(r["label"]), "start": r["start"]}]:
         lines.append(";".join([b["label"], time.strftime("%Y-%m-%d %H:%M", time.localtime(b["start"])), fmt(b["cpu"]), fmt(b["cpu_max"]),
                                fmt(b["mem"]), fmt(b["temp"]), fmt(b["temp_max"]), fmt(b["w_avg"]), fmt(b["kwh"], 3), fmt(b["cost"], 2),
                                fmt(b["rx"] / 1e9 if b["rx"] is not None else None, 2), fmt(b["tx"] / 1e9 if b["tx"] is not None else None, 2),
@@ -1177,10 +1228,12 @@ async def tariff_set(request: Request, body: dict = Body(...)):
     except RuntimeError as e:
         raise HTTPException(502, str(e))
     if st["municipality"]:
-        engine.store.add_event("info", "system", f"Strompreis: {st['municipality']['name']} ({st['category']})"
-                               + (f", {st['rp_incl']:.2f} Rp./kWh inkl. MWST" if st["active"] else ""))
+        engine.store.add_event("info", "system", L(f"Strompreis: {st['municipality']['name']} ({st['category']})",
+                                                   f"Electricity price: {st['municipality']['name']} ({st['category']})")
+                               + (L(f", {st['rp_incl']:.2f} Rp./kWh inkl. MWST", f", {st['rp_incl']:.2f} Rp./kWh incl. VAT") if st["active"] else ""))
     else:
-        engine.store.add_event("info", "system", f"Strompreis: fester Wert {S.price_kwh} pro kWh")
+        engine.store.add_event("info", "system", L(f"Strompreis: fester Wert {S.price_kwh} pro kWh",
+                                                   f"Electricity price: fixed value {S.price_kwh} per kWh"))
     return st
 
 
@@ -1216,9 +1269,10 @@ async def container_action(request: Request, cid: str, body: dict = Body(...)):
         else:
             msg = await engine.docker.action(cid, action, cpus, mem)
     except Exception as e:
-        engine.store.add_event("warn", "audit", f"Aktion '{action}' auf Container {name} fehlgeschlagen: {e}")
+        engine.store.add_event("warn", "audit", L(f"Aktion '{action}' auf Container {name} fehlgeschlagen: {e}",
+                                                  f"Action '{action}' on container {name} failed: {e}"))
         raise HTTPException(400, str(e))
-    engine.store.add_event("info", "audit", f"Container {name} {msg} (von {ip})")
+    engine.store.add_event("info", "audit", L(f"Container {name} {msg} (von {ip})", f"Container {name} {msg} (from {ip})"))
     return {"ok": True, "message": f"{name} {msg}"}
 
 
@@ -1228,46 +1282,48 @@ async def process_action(request: Request, pid: int, body: dict = Body(...)):
     action = body.get("action")
     ip = request.client.host if request.client else "?"
     if S.demo:
-        engine.store.add_event("info", "audit", f"[Demo] Prozess {pid}: {action}")
-        return {"ok": True, "message": f"[Demo] Aktion '{action}' ausgeführt"}
+        engine.store.add_event("info", "audit", L(f"[Demo] Prozess {pid}: {action}", f"[Demo] Process {pid}: {action}"))
+        return {"ok": True, "message": L(f"[Demo] Aktion '{action}' ausgeführt", f"[Demo] Action '{action}' done")}
     try:
         p = psutil.Process(pid)
         name = p.name()
         if body.get("ctime") and abs(p.create_time() - float(body["ctime"])) > 1:
-            raise HTTPException(409, "Der Prozess existiert nicht mehr (PID wurde neu vergeben)")
+            raise HTTPException(409, L("Der Prozess existiert nicht mehr (PID wurde neu vergeben)", "The process no longer exists (PID was reassigned)"))
         kthread = p.ppid() == 2 or pid in (1, 2)
         if pid == os.getpid() or kthread:
-            raise HTTPException(403, "System-/Kernel-Prozess – geschützt")
+            raise HTTPException(403, L("System-/Kernel-Prozess – geschützt", "System/kernel process – protected"))
         if action in ("term", "kill") and name in PROTECTED:
-            raise HTTPException(403, f"{name} ist ein wichtiger Systemdienst und kann hier nicht beendet werden")
+            raise HTTPException(403, L(f"{name} ist ein wichtiger Systemdienst und kann hier nicht beendet werden",
+                                       f"{name} is an important system service and can't be ended here"))
         targets = [p] + (p.children(recursive=True) if action in ("throttle", "unthrottle") else [])
         if action == "term":
             p.terminate()
-            msg = "beendet (SIGTERM)"
+            msg = L("beendet (SIGTERM)", "ended (SIGTERM)")
         elif action == "kill":
             p.kill()
-            msg = "hart beendet (SIGKILL)"
+            msg = L("hart beendet (SIGKILL)", "killed (SIGKILL)")
         elif action == "throttle":
             for t in targets:
                 with contextlib.suppress(Exception):
                     t.nice(19)
                 with contextlib.suppress(Exception):
                     t.ionice(psutil.IOPRIO_CLASS_IDLE)
-            msg = f"gedrosselt (niedrigste CPU-/IO-Priorität, {len(targets)} Prozesse)"
+            msg = L(f"gedrosselt (niedrigste CPU-/IO-Priorität, {len(targets)} Prozesse)",
+                    f"throttled (lowest CPU/IO priority, {len(targets)} processes)")
         elif action == "unthrottle":
             for t in targets:
                 with contextlib.suppress(Exception):
                     t.nice(0)
                 with contextlib.suppress(Exception):
                     t.ionice(psutil.IOPRIO_CLASS_BE, 4)
-            msg = "Priorität normalisiert"
+            msg = L("Priorität normalisiert", "priority back to normal")
         else:
-            raise HTTPException(400, "Unbekannte Aktion")
+            raise HTTPException(400, L("Unbekannte Aktion", "Unknown action"))
     except psutil.NoSuchProcess:
-        raise HTTPException(404, "Prozess existiert nicht mehr")
+        raise HTTPException(404, L("Prozess existiert nicht mehr", "The process no longer exists"))
     except psutil.AccessDenied:
-        raise HTTPException(403, "Keine Berechtigung (Container braucht --pid=host und Root)")
-    engine.store.add_event("info", "audit", f"Prozess {name} (PID {pid}) {msg} (von {ip})")
+        raise HTTPException(403, L("Keine Berechtigung (Container braucht --pid=host und Root)", "Permission denied (the container needs --pid=host and root)"))
+    engine.store.add_event("info", "audit", L(f"Prozess {name} (PID {pid}) {msg} (von {ip})", f"Process {name} (PID {pid}) {msg} (from {ip})"))
     return {"ok": True, "message": f"{name} {msg}"}
 
 
@@ -1320,7 +1376,7 @@ async def ws_remote(websocket: WebSocket, rid: str):
     except WebSocketDisconnect:
         return
     except Exception as e:  # Server weg, Schlüssel falsch, Zeitüberschreitung
-        log.info("Live-Verbindung zu %s: %s", it["name"], e)
+        log.info(L("Live-Verbindung zu %s: %s", "Live connection to %s: %s"), it["name"], e)
     with contextlib.suppress(Exception):
         await websocket.close(code=4502)
 

@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta
 import httpx
 
 from .config import S
+from .i18n import L
 
 log = logging.getLogger("naspulse")
 
@@ -153,22 +154,42 @@ class Store:
 MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"]
 MON_SHORT = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
 WD = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+MONTHS_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+MON_SHORT_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+WD_EN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 STAT_KEYS = ["cpu", "mem", "iowait", "cpu_temp", "pkg_w", "ups_w", "net_rx", "net_tx", "inet_up", "inet_ms", "price"]
 PERIODS = ("day", "week", "month", "year")
+
+
+def _en() -> bool:
+    return L("de", "en") == "en"
+
+
+def _day_label(d, year: bool) -> str:
+    """'Mo, 14. Dezember 2026' bzw. 'Mon, December 14, 2026' (ohne Jahr: 'Mo, 14. Dezember' / 'Mon, December 14')."""
+    if _en():
+        return f"{WD_EN[d.weekday()]}, {MONTHS_EN[d.month - 1]} {d.day}" + (f", {d.year}" if year else "")
+    return f"{WD[d.weekday()]}, {d.day}. {MONTHS[d.month - 1]}" + (f" {d.year}" if year else "")
+
+
+def _month_label(m: int, year: int) -> str:
+    return f"{(MONTHS_EN if _en() else MONTHS)[m]} {year}"
 
 
 def _bounds(period: str, d: date) -> tuple[datetime, datetime, str]:
     if period == "day":
         s = datetime(d.year, d.month, d.day)
-        return s, s + timedelta(days=1), f"{WD[d.weekday()]}, {d.day}. {MONTHS[d.month - 1]} {d.year}"
+        return s, s + timedelta(days=1), _day_label(d, True)
     if period == "week":
         s = datetime(d.year, d.month, d.day) - timedelta(days=d.weekday())
         e = s + timedelta(days=7)
         last = e - timedelta(days=1)
-        return s, e, f"KW {s.isocalendar()[1]} · {s.day}.{s.month}. – {last.day}.{last.month}.{last.year}"
+        kw = s.isocalendar()[1]
+        return s, e, L(f"KW {kw} · {s.day}.{s.month}. – {last.day}.{last.month}.{last.year}",
+                       f"Week {kw} · {MON_SHORT_EN[s.month - 1]} {s.day} – {MON_SHORT_EN[last.month - 1]} {last.day}, {last.year}")
     if period == "month":
         s = datetime(d.year, d.month, 1)
-        return s, datetime(d.year + (d.month == 12), d.month % 12 + 1, 1), f"{MONTHS[d.month - 1]} {d.year}"
+        return s, datetime(d.year + (d.month == 12), d.month % 12 + 1, 1), _month_label(d.month - 1, d.year)
     s = datetime(d.year, 1, 1)
     return s, datetime(d.year + 1, 1, 1), str(d.year)
 
@@ -190,20 +211,23 @@ def _buckets(period: str, s: datetime, e: datetime) -> list[dict]:
         t, end = int(s.timestamp()), int(e.timestamp())
         while t < end:  # an Zeitumstellungs-Tagen 23 oder 25 Stunden
             h = time.localtime(t).tm_hour
-            out.append({"start": t, "end": t + 3600, "label": f"{h:02d}–{(h + 1) % 24:02d} Uhr", "short": f"{h:02d}"})
+            out.append({"start": t, "end": t + 3600, "label": L(f"{h:02d}–{(h + 1) % 24:02d} Uhr", f"{h:02d}:00–{(h + 1) % 24:02d}:00"),
+                        "short": f"{h:02d}"})
             t += 3600
     elif period in ("week", "month"):
+        wd = WD_EN if _en() else WD
         cur = s
         while cur < e:
             nxt = cur + timedelta(days=1)
             out.append({"start": int(cur.timestamp()), "end": int(nxt.timestamp()),
-                        "label": f"{WD[cur.weekday()]}, {cur.day}. {MONTHS[cur.month - 1]}",
-                        "short": WD[cur.weekday()] if period == "week" else str(cur.day)})
+                        "label": _day_label(cur, False),
+                        "short": wd[cur.weekday()] if period == "week" else str(cur.day)})
             cur = nxt
     else:
+        short = MON_SHORT_EN if _en() else MON_SHORT
         for m in range(12):
             a, b = datetime(s.year, m + 1, 1), datetime(s.year + (m == 11), (m + 1) % 12 + 1, 1)
-            out.append({"start": int(a.timestamp()), "end": int(b.timestamp()), "label": f"{MONTHS[m]} {s.year}", "short": MON_SHORT[m]})
+            out.append({"start": int(a.timestamp()), "end": int(b.timestamp()), "label": _month_label(m, s.year), "short": short[m]})
     return out
 
 
@@ -326,7 +350,7 @@ async def notify(title: str, message: str, level: str = "warn", url: str | None 
     """Nachricht senden. Gibt None bei Erfolg zurück, sonst den Fehler als Text."""
     url = url or S.notify_url
     if not url:
-        return "Keine Adresse eingetragen"
+        return L("Keine Adresse eingetragen", "No address configured")
     try:
         async with httpx.AsyncClient(timeout=10) as c:
             if "discord.com/api/webhooks" in url:
@@ -340,7 +364,7 @@ async def notify(title: str, message: str, level: str = "warn", url: str | None 
             r.raise_for_status()
         return None
     except Exception as e:
-        log.warning("Benachrichtigung fehlgeschlagen: %s", e)
+        log.warning(L("Benachrichtigung fehlgeschlagen: %s", "Notification failed: %s"), e)
         return f"{type(e).__name__}: {e}"[:200]
 
 
@@ -357,20 +381,25 @@ class Alerts:
         conds: list[tuple[str, bool, float, str, str]] = []  # id, aktiv, Verzögerung, Stufe, Text
         t = sens.get("cpu_temp")
         conds.append(("cpu_temp", bool(t and t >= S.t_cpu_temp), 30, "crit" if t and t >= 98 else "warn",
-                      f"CPU-Temperatur {t:.0f} °C" if t else ""))
-        conds.append(("cpu_load", cpu.get("total", 0) >= S.t_cpu_load, 300, "warn", f"CPU-Auslastung {cpu.get('total', 0):.0f} % seit 5 Minuten"))
-        conds.append(("mem", mem.get("percent", 0) >= S.t_mem, 120, "warn", f"Arbeitsspeicher zu {mem.get('percent', 0):.0f} % belegt"))
-        conds.append(("throttle", bool(cpu.get("throttling")), 0, "warn", "CPU drosselt wegen Überhitzung"))
-        conds.append(("iowait", cpu.get("iowait", 0) >= 30, 120, "warn", f"System wartet auf Festplatten (IO-Wait {cpu.get('iowait', 0):.0f} %)"))
+                      L(f"CPU-Temperatur {t:.0f} °C", f"CPU temperature {t:.0f} °C") if t else ""))
+        load, memp, iow = cpu.get("total", 0), mem.get("percent", 0), cpu.get("iowait", 0)
+        conds.append(("cpu_load", load >= S.t_cpu_load, 300, "warn",
+                      L(f"CPU-Auslastung {load:.0f} % seit 5 Minuten", f"CPU load {load:.0f}% for 5 minutes")))
+        conds.append(("mem", memp >= S.t_mem, 120, "warn", L(f"Arbeitsspeicher zu {memp:.0f} % belegt", f"Memory {memp:.0f}% used")))
+        conds.append(("throttle", bool(cpu.get("throttling")), 0, "warn", L("CPU drosselt wegen Überhitzung", "CPU is throttling due to overheating")))
+        conds.append(("iowait", iow >= 30, 120, "warn",
+                      L(f"System wartet auf Festplatten (IO-Wait {iow:.0f} %)", f"System is waiting on disks (IO wait {iow:.0f}%)")))
         inet = snap.get("internet") or {}
-        conds.append(("internet", inet.get("online") is False, 60, "crit", "Internet nicht erreichbar"))
+        conds.append(("internet", inet.get("online") is False, 60, "crit", L("Internet nicht erreichbar", "Internet unreachable")))
         for d in ((snap.get("disks") or {}).get("unraid") or {}).get("devices", []):
             lim = S.t_disk_temp if d["rotational"] else S.t_nvme_temp
             conds.append((f"disk_temp_{d['name']}", bool(d["temp"] and d["temp"] >= lim), 60, "warn",
-                          f"{d['name']} hat {d['temp']:.0f} °C" if d["temp"] else ""))
+                          L(f"{d['name']} hat {d['temp']:.0f} °C", f"{d['name']} is at {d['temp']:.0f} °C") if d["temp"] else ""))
         for nic in (snap.get("net") or {}).get("ifaces", []):
             if not nic["virtual"] and nic.get("util_pct") is not None:
-                conds.append((f"nic_{nic['name']}", nic["util_pct"] >= 90, 60, "info", f"{nic['name']} ausgelastet ({nic['util_pct']:.0f} % der Leitung)"))
+                conds.append((f"nic_{nic['name']}", nic["util_pct"] >= 90, 60, "info",
+                               L(f"{nic['name']} ausgelastet ({nic['util_pct']:.0f} % der Leitung)",
+                                 f"{nic['name']} saturated ({nic['util_pct']:.0f}% of link speed)")))
 
         now = time.time()
         fired = []
@@ -389,5 +418,5 @@ class Alerts:
                 self.pending.pop(cid, None)
                 a = self.active.pop(cid, None)
                 if a:
-                    self.store.add_event("ok", "alert", f"Behoben: {a['title']}")
+                    self.store.add_event("ok", "alert", L(f"Behoben: {a['title']}", f"Resolved: {a['title']}"))
         return list(self.active.values())

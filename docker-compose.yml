@@ -1,31 +1,34 @@
-# NAS Pulse auf einem Linux-Server mit Docker – Debian, Ubuntu, Proxmox, OpenMediaVault, TrueNAS SCALE …
+# NAS Pulse on a Linux server with Docker – Debian, Ubuntu, Proxmox, OpenMediaVault, TrueNAS SCALE …
+# NAS Pulse auf einem Linux-Server mit Docker
 #   docker compose up -d        → http://SERVER:8765
+# Unraid: better use the one-command installer (README) – it also sets up array, parity and SMART.
 # Unraid: lieber den Ein-Befehl-Installer nehmen (README) – er richtet auch Array, Parität und SMART ein.
 services:
   nas-pulse:
     image: ghcr.io/blauersamtt/nas-pulse:latest
-    # build: .                  # oder selbst bauen statt herunterladen
+    # build: .                  # or build it yourself instead of downloading / oder selbst bauen
     container_name: nas-pulse
     restart: unless-stopped
-    network_mode: host          # echte Netzwerk-Schnittstellen, Ports & USV (apcupsd/NUT auf 127.0.0.1)
-    pid: host                   # sieht alle Prozesse des Servers -> "wer verbraucht was"
+    network_mode: host          # real network interfaces, ports & UPS (apcupsd/NUT on 127.0.0.1)
+    pid: host                   # sees all processes on the server -> "who uses what" / "wer verbraucht was"
     cap_add:
-      - SYS_PTRACE              # Lese-/Schreibrate & Datei-Fortschritt anderer Prozesse (Restzeit)
-    # privileged: true          # nur für SMART-Werte der Platten (smartctl braucht direkten Zugriff)
+      - SYS_PTRACE              # read/write rate & file progress of other processes (time remaining)
+    # privileged: true          # only for SMART values of the disks (smartctl needs direct access) / nur für SMART
     environment:
-      - NP_PASSWORD=            # leer = wird erzeugt und steht im Log: docker logs nas-pulse
+      - NP_PASSWORD=            # empty = generated, shown in the log / leer = erzeugt: docker logs nas-pulse
       - NP_PORT=8765
-      - NP_PRICE_KWH=0.30       # fester Strompreis pro kWh
-      # - NP_GEMEINDE=8001      # Schweiz: Gemeinde oder PLZ -> Tarif automatisch von der ElCom
-      # - NP_NOTIFY_URL=https://ntfy.sh/mein-geheimes-thema
-      # - NP_ALLOW_ACTIONS=0    # nur anzeigen, keine Eingriffe
+      - NP_PRICE_KWH=0.30       # fixed electricity price per kWh / fester Strompreis pro kWh
+      # - NP_LANG=en            # de | en, empty = browser / leer = Browser
+      # - NP_GEMEINDE=8001      # Switzerland: municipality or postal code -> tariff from ElCom / Schweiz: Gemeinde oder PLZ
+      # - NP_NOTIFY_URL=https://ntfy.sh/my-secret-topic
+      # - NP_ALLOW_ACTIONS=0    # display only, no actions / nur anzeigen, keine Eingriffe
       - TZ=Europe/Zurich
     volumes:
-      - ./data:/config                              # Einstellungen und Verlauf
-      - /var/run/docker.sock:/var/run/docker.sock   # Container anzeigen und steuern
-      - /sys:/host/sys:ro                           # Sensoren; ":ro" weglassen, damit NAS Pulse Lüfter steuern darf
-      - /:/host/root:ro,rslave                      # Dateisysteme und Belegung (nur lesend)
-      - /var/log:/host/log:ro                       # Anmeldeversuche (SSH) für den Sicherheits-Check
-      # nur Unraid:
+      - ./data:/config                              # settings and history / Einstellungen und Verlauf
+      - /var/run/docker.sock:/var/run/docker.sock   # show and control containers / Container anzeigen und steuern
+      - /sys:/host/sys:ro                           # sensors; remove ":ro" to let NAS Pulse control fans / ":ro" weglassen für Lüftersteuerung
+      - /:/host/root:ro,rslave                      # file systems and usage (read-only) / Dateisysteme und Belegung
+      - /var/log:/host/log:ro                       # login attempts (SSH) for the security check / Anmeldeversuche (SSH)
+      # Unraid only / nur Unraid:
       # - /var/local/emhttp:/host/emhttp:ro
       # - /boot/config:/host/boot-config:ro

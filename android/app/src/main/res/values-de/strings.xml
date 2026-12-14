@@ -1,0 +1,68 @@
+<resources>
+    <!-- Routen -->
+    <string name="route_local_label">Lokal</string>
+    <string name="route_local_long">Zuhause im WLAN</string>
+    <string name="route_ts_long">Unterwegs über Tailscale</string>
+
+    <!-- Netzwerkfehler -->
+    <string name="err_not_nas_pulse">Unter dieser Adresse läuft kein NAS Pulse</string>
+    <string name="err_unexpected_response">Unerwartete Antwort (%1$d) – ist das NAS Pulse?</string>
+    <string name="err_wrong_password">Falsches Passwort</string>
+    <string name="err_too_many_attempts">Zu viele Fehlversuche – bitte 10 Minuten warten</string>
+    <string name="err_signin_failed">Anmeldung fehlgeschlagen (%1$d)</string>
+    <string name="err_no_session">Der Server hat keine Anmeldung geliefert</string>
+    <string name="err_generic">Fehler</string>
+    <string name="err_unreachable_tailscale">Nicht erreichbar – ist Tailscale auf dem Handy verbunden?</string>
+    <string name="err_unreachable_wifi">Nicht erreichbar – ist das Handy im selben WLAN?</string>
+    <string name="err_unknown_host">Name nicht gefunden – trag lieber die IP-Adresse ein</string>
+    <string name="err_invalid_address">Ungültige Adresse</string>
+
+    <!-- Einrichtung -->
+    <string name="setup_server_outdated">Server-Version zu alt für automatisches Ausfüllen – NAS Pulse auf dem Server aktualisieren</string>
+    <string name="setup_ts_inactive">Auf dem Server ist Tailscale nicht aktiv. Nur nötig, wenn du NAS Pulse auch unterwegs öffnen willst.</string>
+    <string name="back">Zurück</string>
+    <string name="connection">Verbindung</string>
+    <string name="setup_title_new">Mit deinem Server verbinden</string>
+    <string name="setup_intro">Trag eine Adresse ein – die zweite holt sich die App automatisch vom Server.</string>
+    <string name="setup_section_addresses">Adressen</string>
+    <string name="home">Zuhause</string>
+    <string name="setup_local_sub">Lokale IP im WLAN</string>
+    <string name="setup_local_placeholder">z. B. 192.168.1.165</string>
+    <string name="away">Unterwegs</string>
+    <string name="setup_ts_sub">Tailscale-IP, beginnt mit 100.</string>
+    <string name="setup_ts_placeholder">z. B. 100.101.102.103</string>
+    <string name="setup_section_signin">Anmeldung</string>
+    <string name="setup_pw_keep">Leer lassen = angemeldet bleiben</string>
+    <string name="setup_pw_placeholder">Passwort von NAS Pulse</string>
+    <string name="setup_pw_hide">Passwort verbergen</string>
+    <string name="setup_pw_show">Passwort zeigen</string>
+    <string name="setup_pw_note">Das Passwort wird nicht gespeichert, nur die Anmeldung (30 Tage).</string>
+    <string name="save">Speichern</string>
+    <string name="connect">Verbinden</string>
+    <string name="setup_footer">Die App wählt selbst: zuhause die lokale Adresse, sonst Tailscale. Für unterwegs muss die Tailscale-App auf dem Handy verbunden sein.</string>
+    <string name="setup_auto_badge">automatisch</string>
+    <string name="setup_addr_hint">IP-Adresse oder Name – Port 8765 wird ergänzt</string>
+    <string name="setup_checking">Prüfe…</string>
+    <string name="setup_found">NAS Pulse gefunden · %1$s</string>
+    <string name="setup_from_server">Vom Server übernommen. %1$s</string>
+
+    <!-- Hauptansicht / Verbindung -->
+    <string name="main_connecting">Verbinde mit %1$s…</string>
+    <string name="main_connecting_sub">Zuhause wird zuerst geprüft, sonst Tailscale.</string>
+    <string name="offline_title">Server nicht erreichbar</string>
+    <string name="offline_body">Weder zuhause noch über Tailscale. Die App versucht es alle paar Sekunden erneut.</string>
+    <string name="retry">Erneut versuchen</string>
+    <string name="change_addresses">Adressen ändern</string>
+    <string name="route_row_away">Unterwegs · Tailscale</string>
+    <string name="not_set">nicht eingetragen</string>
+    <string name="status_checking">prüfe</string>
+    <string name="status_active">aktiv</string>
+    <string name="status_reachable">erreichbar</string>
+    <string name="status_unreachable">nicht erreichbar</string>
+    <string name="connected">Verbunden</string>
+    <string name="disconnected">Getrennt</string>
+    <string name="no_route">Kein Weg zum Server</string>
+    <string name="reconnect">Neu verbinden</string>
+    <string name="sign_out">Abmelden</string>
+    <string name="web_conn_aria">Verbindung der App anzeigen</string>
+</resources>

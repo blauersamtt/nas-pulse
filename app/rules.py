@@ -16,19 +16,20 @@ import re
 import time
 
 from .config import S
+from .i18n import L, Txt
 
 log = logging.getLogger("naspulse.rules")
 
-METRICS = [  # key, Bezeichnung, Einheit, Art
-    ("hdd_max", "Heisseste Festplatte", "°C", "temp"),
-    ("ssd_max", "Heisseste SSD / NVMe", "°C", "temp"),
-    ("cpu_temp", "CPU-Temperatur", "°C", "temp"),
-    ("board_max", "Mainboard (wärmster Sensor)", "°C", "temp"),
-    ("cpu", "CPU-Auslastung", "%", "num"),
-    ("spinning", "Drehende Festplatten", "Stück", "num"),
-    ("parity", "Paritätsprüfung / Rebuild läuft", "", "bool"),
-    ("hour", "Uhrzeit (Stunde)", "Uhr", "num"),
-    ("power_w", "Stromverbrauch", "W", "num"),
+METRICS = [  # key, Bezeichnung, Einheit, Art (Bezeichnung/Einheit als Txt, aufgelöst in metric_list)
+    ("hdd_max", Txt("Heisseste Festplatte", "Hottest hard disk"), "°C", "temp"),
+    ("ssd_max", Txt("Heisseste SSD / NVMe", "Hottest SSD / NVMe"), "°C", "temp"),
+    ("cpu_temp", Txt("CPU-Temperatur", "CPU temperature"), "°C", "temp"),
+    ("board_max", Txt("Mainboard (wärmster Sensor)", "Motherboard (warmest sensor)"), "°C", "temp"),
+    ("cpu", Txt("CPU-Auslastung", "CPU load"), "%", "num"),
+    ("spinning", Txt("Drehende Festplatten", "Spinning hard disks"), Txt("Stück", "disks"), "num"),
+    ("parity", Txt("Paritätsprüfung / Rebuild läuft", "Parity check / rebuild running"), "", "bool"),
+    ("hour", Txt("Uhrzeit (Stunde)", "Time of day (hour)"), Txt("Uhr", "h"), "num"),
+    ("power_w", Txt("Stromverbrauch", "Power draw"), "W", "num"),
 ]
 OPS = (">", ">=", "<", "<=", "==", "!=")
 ACTIONS = ("none", "fan", "curve", "notify", "container")
@@ -64,8 +65,8 @@ def metrics(snap: dict) -> dict:
 
 
 def metric_list(m: dict) -> list[dict]:
-    out = [{"key": k, "label": l, "unit": u, "kind": kd, "value": m.get(k)} for k, l, u, kd in METRICS]
-    out += [{"key": k, "label": f"Temperatur {k[5:]}", "unit": "°C", "kind": "temp", "value": v}
+    out = [{"key": k, "label": str(l), "unit": str(u), "kind": kd, "value": m.get(k)} for k, l, u, kd in METRICS]
+    out += [{"key": k, "label": L(f"Temperatur {k[5:]}", f"Temperature {k[5:]}"), "unit": "°C", "kind": "temp", "value": v}
             for k, v in m.items() if k.startswith("disk:")]
     return out
 
@@ -87,42 +88,43 @@ def _clean_action(a: dict | None, fan_ids: set[str], where: str) -> dict:
     a = a or {}
     t = a.get("type") or "none"
     if t not in ACTIONS:
-        raise ValueError(f"{where}: unbekannte Aktion")
+        raise ValueError(L(f"{where}: unbekannte Aktion", f"{where}: unknown action"))
     if t == "none":
         return {"type": "none"}
     if t in ("fan", "curve"):
         fans = [f for f in a.get("fans") or [] if f == "*" or f in fan_ids]
         if not fans:
-            raise ValueError(f"{where}: mindestens einen Lüfter wählen")
+            raise ValueError(L(f"{where}: mindestens einen Lüfter wählen", f"{where}: choose at least one fan"))
         if t == "fan":
             return {"type": "fan", "fans": fans, "pct": _num(a.get("pct"), 0, 100)}
         m = str(a.get("m") or "")
         if not (m in {k for k, *_ in METRICS} or DISK_RX.match(m)):
-            raise ValueError(f"{where}: Messwert für die Kurve wählen")
+            raise ValueError(L(f"{where}: Messwert für die Kurve wählen", f"{where}: choose a metric for the curve"))
         lo, hi = _num(a.get("lo"), -50, 200), _num(a.get("hi"), -50, 200)
         if hi <= lo:
-            raise ValueError(f"{where}: der obere Wert der Kurve muss grösser sein als der untere")
+            raise ValueError(L(f"{where}: der obere Wert der Kurve muss grösser sein als der untere",
+                               f"{where}: the upper value of the curve must be greater than the lower one"))
         return {"type": "curve", "fans": fans, "m": m, "lo": lo, "hi": hi, "plo": _num(a.get("plo"), 0, 100), "phi": _num(a.get("phi"), 0, 100)}
     if t == "notify":
         txt = str(a.get("text") or "").strip()[:200]
         if not txt:
-            raise ValueError(f"{where}: Text der Nachricht fehlt")
+            raise ValueError(L(f"{where}: Text der Nachricht fehlt", f"{where}: message text is missing"))
         return {"type": "notify", "text": txt}
     name = str(a.get("name") or "").strip()[:100]
     if not re.match(r"^[\w.\-]{1,100}$", name):
-        raise ValueError(f"{where}: Container wählen")
+        raise ValueError(L(f"{where}: Container wählen", f"{where}: choose a container"))
     act = a.get("action")
     if act not in CT_ACTIONS:
-        raise ValueError(f"{where}: Container-Aktion wählen")
+        raise ValueError(L(f"{where}: Container-Aktion wählen", f"{where}: choose a container action"))
     return {"type": "container", "name": name, "action": act}
 
 
 def validate(rules: list, fan_ids: set[str]) -> list[dict]:
     if not isinstance(rules, list) or len(rules) > 40:
-        raise ValueError("Höchstens 40 Regeln")
+        raise ValueError(L("Höchstens 40 Regeln", "At most 40 rules"))
     out, ids = [], set()
     for i, r in enumerate(rules, 1):
-        name = str(r.get("name") or f"Regel {i}").strip()[:60]
+        name = str(r.get("name") or L(f"Regel {i}", f"Rule {i}")).strip()[:60]
         rid = str(r.get("id") or "")
         if not re.match(r"^[\w\-]{1,24}$", rid) or rid in ids:
             rid = f"r{int(time.time() * 1000) % 10**9}{i}"
@@ -131,21 +133,21 @@ def validate(rules: list, fan_ids: set[str]) -> list[dict]:
         for c in (r.get("conds") or [])[:6]:
             m = str(c.get("m") or "")
             if not (m in {k for k, *_ in METRICS} or DISK_RX.match(m)):
-                raise ValueError(f"„{name}“: unbekannter Messwert")
+                raise ValueError(L(f"„{name}“: unbekannter Messwert", f"“{name}”: unknown metric"))
             if c.get("op") not in OPS:
-                raise ValueError(f"„{name}“: unbekannter Vergleich")
+                raise ValueError(L(f"„{name}“: unbekannter Vergleich", f"“{name}”: unknown comparison"))
             try:
                 conds.append({"m": m, "op": c["op"], "v": _num(c.get("v"))})
             except (TypeError, ValueError):
-                raise ValueError(f"„{name}“: Zahl in der Bedingung fehlt") from None
+                raise ValueError(L(f"„{name}“: Zahl in der Bedingung fehlt", f"“{name}”: number missing in the condition")) from None
         try:
-            then = _clean_action(r.get("then"), fan_ids, f"„{name}“ (Dann)")
-            els = _clean_action(r.get("else"), fan_ids, f"„{name}“ (Sonst)")
+            then = _clean_action(r.get("then"), fan_ids, L(f"„{name}“ (Dann)", f"“{name}” (Then)"))
+            els = _clean_action(r.get("else"), fan_ids, L(f"„{name}“ (Sonst)", f"“{name}” (Else)"))
             hold = _num(r.get("hold") or 0, 0, 86400)
         except (TypeError, ValueError) as e:
-            raise ValueError(str(e) if str(e) else f"„{name}“: ungültige Zahl") from None
+            raise ValueError(str(e) if str(e) else L(f"„{name}“: ungültige Zahl", f"“{name}”: invalid number")) from None
         if then["type"] == "none" and els["type"] == "none":
-            raise ValueError(f"„{name}“: Dann oder Sonst braucht eine Aktion")
+            raise ValueError(L(f"„{name}“: Dann oder Sonst braucht eine Aktion", f"“{name}”: Then or Else needs an action"))
         out.append({"id": rid, "name": name, "on": bool(r.get("on", True)), "any": bool(r.get("any")),
                     "conds": conds, "then": then, "else": els, "hold": hold})
     return out
@@ -222,14 +224,15 @@ class RuleEngine:
                 e.event("warn", "rule", f"{r['name']}: {a['text']}")
             else:
                 if not S.allow_actions:
-                    raise RuntimeError("Eingriffe sind ausgeschaltet (Einstellungen → Eingriffe)")
+                    raise RuntimeError(L("Eingriffe sind ausgeschaltet (Einstellungen → Eingriffe)", "Actions are turned off (Settings → Actions)"))
                 msg = await e.container_do(a["name"], a["action"])
                 if msg:
-                    e.store.add_event("info", "audit", f"Regel „{r['name']}“: Container {a['name']} {msg}")
+                    e.store.add_event("info", "audit", L(f"Regel „{r['name']}“: Container {a['name']} {msg}",
+                                                          f"Rule “{r['name']}”: container {a['name']} {msg}"))
             st["error"] = None
         except Exception as ex:  # noqa: BLE001
             st["error"] = str(ex)
-            e.event("warn", "rule", f"Regel „{r['name']}“ fehlgeschlagen: {ex}")
+            e.event("warn", "rule", L(f"Regel „{r['name']}“ fehlgeschlagen: {ex}", f"Rule “{r['name']}” failed: {ex}"))
 
     def view(self) -> list[dict]:
         return [{"id": r["id"], "active": self.st.get(r["id"], {}).get("active"), "since": self.st.get(r["id"], {}).get("since"),

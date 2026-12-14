@@ -1,3 +1,71 @@
 <resources>
-    <string name="app_name">NAS Pulse</string>
+    <string name="app_name" translatable="false">NAS Pulse</string>
+
+    <!-- Routes -->
+    <string name="route_local_label">Local</string>
+    <string name="route_local_long">At home on Wi-Fi</string>
+    <string name="route_ts_label" translatable="false">Tailscale</string>
+    <string name="route_ts_long">Away via Tailscale</string>
+
+    <!-- Network errors -->
+    <string name="err_not_nas_pulse">No NAS Pulse running at this address</string>
+    <string name="err_unexpected_response">Unexpected response (%1$d). Is this NAS Pulse?</string>
+    <string name="err_wrong_password">Wrong password</string>
+    <string name="err_too_many_attempts">Too many failed attempts. Please wait 10 minutes.</string>
+    <string name="err_signin_failed">Sign-in failed (%1$d)</string>
+    <string name="err_no_session">The server didn\'t return a sign-in</string>
+    <string name="err_generic">Error</string>
+    <string name="err_unreachable_tailscale">Unreachable. Is Tailscale connected on your phone?</string>
+    <string name="err_unreachable_wifi">Unreachable. Is your phone on the same Wi-Fi?</string>
+    <string name="err_unknown_host">Name not found. Try entering the IP address instead.</string>
+    <string name="err_invalid_address">Invalid address</string>
+
+    <!-- Setup -->
+    <string name="setup_server_outdated">Server version too old for auto-fill. Update NAS Pulse on the server.</string>
+    <string name="setup_ts_inactive">Tailscale isn\'t active on the server. Only needed if you want to open NAS Pulse while away.</string>
+    <string name="back">Back</string>
+    <string name="connection">Connection</string>
+    <string name="setup_title_new">Connect to your server</string>
+    <string name="setup_intro">Enter one address. The app gets the other one from the server automatically.</string>
+    <string name="setup_section_addresses">Addresses</string>
+    <string name="home">Home</string>
+    <string name="setup_local_sub">Local IP on Wi-Fi</string>
+    <string name="setup_local_placeholder">e.g. 192.168.1.165</string>
+    <string name="away">Away</string>
+    <string name="setup_ts_sub">Tailscale IP, starts with 100.</string>
+    <string name="setup_ts_placeholder">e.g. 100.101.102.103</string>
+    <string name="setup_section_signin">Sign-in</string>
+    <string name="setup_pw_keep">Leave empty to stay signed in</string>
+    <string name="setup_pw_placeholder">NAS Pulse password</string>
+    <string name="setup_pw_hide">Hide password</string>
+    <string name="setup_pw_show">Show password</string>
+    <string name="setup_pw_note">Your password isn\'t stored, only the sign-in (30 days).</string>
+    <string name="save">Save</string>
+    <string name="connect">Connect</string>
+    <string name="setup_footer">The app picks the route itself: the local address at home, Tailscale otherwise. To connect while away, the Tailscale app on your phone must be connected.</string>
+    <string name="setup_auto_badge">auto</string>
+    <string name="setup_addr_hint">IP address or name. Port 8765 is added automatically.</string>
+    <string name="setup_checking">Checking…</string>
+    <string name="setup_found">NAS Pulse found · %1$s</string>
+    <string name="setup_from_server">Taken from the server. %1$s</string>
+
+    <!-- Main / connection -->
+    <string name="main_connecting">Connecting to %1$s…</string>
+    <string name="main_connecting_sub">Checking home first, then Tailscale.</string>
+    <string name="offline_title">Server unreachable</string>
+    <string name="offline_body">Not reachable at home or via Tailscale. The app retries every few seconds.</string>
+    <string name="retry">Try again</string>
+    <string name="change_addresses">Change addresses</string>
+    <string name="route_row_away">Away · Tailscale</string>
+    <string name="not_set">not set</string>
+    <string name="status_checking">checking</string>
+    <string name="status_active">active</string>
+    <string name="status_reachable">reachable</string>
+    <string name="status_unreachable">unreachable</string>
+    <string name="connected">Connected</string>
+    <string name="disconnected">Disconnected</string>
+    <string name="no_route">No route to the server</string>
+    <string name="reconnect">Reconnect</string>
+    <string name="sign_out">Sign out</string>
+    <string name="web_conn_aria">Show app connection</string>
 </resources>

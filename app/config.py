@@ -15,6 +15,8 @@ import os
 import secrets
 from pathlib import Path
 
+from .i18n import _DE_TZ, Txt, norm, tr
+
 log = logging.getLogger("naspulse")
 
 
@@ -30,9 +32,15 @@ def _first_existing(*paths: str) -> str:
     return paths[0]
 
 
+def _err(de: str, en: str) -> ValueError:
+    """Fehler mit Text in beiden Sprachen. str(e) löst ihn erst bei der Ausgabe auf – beim Laden der
+    Einstellungen gibt es S noch nicht, L() ginge dort nicht."""
+    return ValueError(Txt(de, en))
+
+
 def _url(v: str) -> str:
     if v and not v.startswith(("http://", "https://")):
-        raise ValueError("muss mit http:// oder https:// beginnen")
+        raise _err("muss mit http:// oder https:// beginnen", "must start with http:// or https://")
     return v
 
 
@@ -43,61 +51,91 @@ def mask(v: str) -> str:
 
 def _hostport(v: str) -> str:
     if v and (":" not in v or not v.rsplit(":", 1)[1].isdigit()):
-        raise ValueError("Format Host:Port, z. B. 127.0.0.1:3551")
+        raise _err("Format Host:Port, z. B. 127.0.0.1:3551", "format host:port, e.g. 127.0.0.1:3551")
     return v
 
 
 # In der Oberfläche änderbare Einstellungen. Alles hier wird bei jeder Verwendung frisch gelesen,
 # Änderungen wirken also sofort. Pfade, Port und Demo-Modus bleiben dem Container vorbehalten.
 FIELDS: list[dict] = [
-    {"key": "price_kwh", "env": "NP_PRICE_KWH", "group": "strom", "label": "Fester Strompreis pro kWh", "type": "float", "min": 0, "max": 5, "step": 0.001,
-     "help": "Gilt, solange keine Gemeinde gewählt ist. Mit Punkt oder Komma, z. B. 0.27"},
-    {"key": "currency", "env": "NP_CURRENCY", "group": "strom", "label": "Währung", "type": "select",
-     "options": [["", "Automatisch"], ["CHF", "CHF"], ["€", "€ (Euro)"]],
-     "help": "Automatisch: CHF, sobald eine Gemeinde gewählt ist, sonst €"},
-    {"key": "vat", "env": "NP_VAT", "group": "strom", "label": "MWST auf den ElCom-Tarif", "type": "float", "min": 0, "max": 30, "step": 0.1, "unit": "%",
-     "help": "Die ElCom veröffentlicht die Tarife ohne MWST. Schweiz seit 2024: 8,1 %"},
-    {"key": "power_extra_w", "env": "NP_POWER_EXTRA_W", "group": "strom", "label": "Restlicher Verbrauch (ohne USV)", "type": "float", "min": 0, "max": 1000, "step": 1, "unit": "W",
-     "help": "Ohne USV misst NAS Pulse nur den Prozessor. Trag hier den Rest ein (Platten, Mainboard, Netzteil – typisch 20–60 W), dann stimmen Verbrauch und Kosten besser. Mit USV unwichtig"},
-    {"key": "plug_url", "env": "NP_PLUG_URL", "group": "strom", "label": "Messsteckdose (Shelly / Tasmota)", "type": "url",
-     "help": "Misst den echten Verbrauch an der Steckdose, z. B. http://192.168.1.50. Gilt, wenn keine USV misst. Leer = aus"},
-    {"key": "notify_url", "env": "NP_NOTIFY_URL", "group": "notify", "label": "Benachrichtigungs-Adresse", "type": "url", "secret": True,
-     "help": "ntfy (https://ntfy.sh/geheimes-thema), Gotify (https://host/message?token=…) oder Discord-Webhook. Leer = aus"},
-    {"key": "weekly_report", "env": "NP_WEEKLY_REPORT", "group": "notify", "label": "Wochenbericht", "type": "bool",
-     "help": "Jeden Montag um 8 Uhr: Strom und Kosten, Ausfälle, Spitzenlast, Plattentemperaturen, Speicher, Backups, Updates"},
-    {"key": "backup_max_days", "env": "NP_BACKUP_MAX_DAYS", "group": "backup", "label": "Warnen, wenn kein Backup seit", "type": "float", "min": 0.5, "max": 60, "step": 0.5, "unit": "Tagen",
-     "help": "Gilt für alle Backups, die beim Melden keinen eigenen Wert (?days=7) mitschicken"},
-    {"key": "t_cpu_temp", "env": "NP_ALERT_CPU_TEMP", "group": "alerts", "label": "CPU-Temperatur", "type": "float", "min": 50, "max": 110, "unit": "°C",
-     "help": "Warnung, wenn die CPU 30 Sekunden lang so heiss ist"},
-    {"key": "t_cpu_load", "env": "NP_ALERT_CPU_LOAD", "group": "alerts", "label": "CPU-Auslastung", "type": "float", "min": 10, "max": 100, "unit": "%",
-     "help": "Warnung nach 5 Minuten Dauerlast"},
-    {"key": "t_mem", "env": "NP_ALERT_MEM", "group": "alerts", "label": "Arbeitsspeicher", "type": "float", "min": 10, "max": 100, "unit": "%"},
-    {"key": "t_disk_temp", "env": "NP_ALERT_DISK_TEMP", "group": "alerts", "label": "Festplatten-Temperatur", "type": "float", "min": 30, "max": 80, "unit": "°C"},
-    {"key": "t_nvme_temp", "env": "NP_ALERT_NVME_TEMP", "group": "alerts", "label": "SSD/NVMe-Temperatur", "type": "float", "min": 30, "max": 100, "unit": "°C"},
-    {"key": "allow_actions", "env": "NP_ALLOW_ACTIONS", "group": "actions", "label": "Eingriffe erlauben", "type": "bool",
-     "help": "Container und Prozesse aus NAS Pulse heraus stoppen, neu starten oder beenden"},
-    {"key": "history_days", "env": "NP_HISTORY_DAYS", "group": "history", "label": "Verlauf aufbewahren", "type": "int", "min": 1, "max": 365, "unit": "Tage",
-     "help": "Ältere Messwerte werden gelöscht. Pro Tag etwa 1–2 MB"},
-    {"key": "history_every", "env": "NP_HISTORY_EVERY", "group": "history", "label": "Messwert speichern alle", "type": "int", "min": 5, "max": 300, "unit": "Sekunden"},
-    {"key": "interval", "env": "NP_INTERVAL", "group": "history", "label": "Live-Aktualisierung alle", "type": "float", "min": 1, "max": 30, "step": 0.5, "unit": "Sekunden",
-     "help": "Kürzer = flüssiger, braucht aber etwas mehr CPU"},
-    {"key": "ping_targets", "env": "NP_PING_TARGETS", "group": "internet", "label": "Ping-Ziele", "type": "list",
-     "help": "Mit Komma getrennt. Ist keines erreichbar, gilt das Internet als ausgefallen"},
-    {"key": "dns_test", "env": "NP_DNS_TEST", "group": "internet", "label": "DNS-Test mit", "type": "str"},
-    {"key": "public_ip_url", "env": "NP_PUBLIC_IP_URL", "group": "internet", "label": "Dienst für die öffentliche IP", "type": "url", "help": "Leer = nicht abfragen"},
-    {"key": "speedtest_url", "env": "NP_SPEEDTEST_URL", "group": "internet", "label": "Speedtest-Server", "type": "url"},
-    {"key": "apcupsd", "env": "NP_APCUPSD", "group": "ups", "label": "apcupsd (Unraid-USV)", "type": "hostport",
-     "help": "In Unraid unter Settings → UPS Settings eingebaut. Standard 127.0.0.1:3551"},
-    {"key": "nut", "env": "NP_NUT", "group": "ups", "label": "NUT-Server", "type": "hostport", "help": "Nur bei NUT-Plugin, z. B. 127.0.0.1:3493. Leer = aus"},
-    {"key": "modem_url", "env": "NP_MODEM_URL", "group": "modem", "label": "Adresse des Modems", "type": "url",
-     "help": "Sagemcom-Glasfasermodem (z. B. Fiber Box), meist http://192.168.1.1. NAS Pulse liest nur, was auch die Login-Seite zeigt – ohne Passwort. Leer = aus"},
-    {"key": "unifi_url", "env": "NP_UNIFI_URL", "group": "unifi", "label": "Adresse der UniFi-Konsole", "type": "url",
-     "help": "UDM/UCG/Cloud Key: deren eigene IP, z. B. https://192.168.1.1. UniFi OS Server (Windows/Linux): https://IP-des-Rechners:11443. Leer = aus"},
-    {"key": "unifi_key", "env": "NP_UNIFI_KEY", "group": "unifi", "label": "API-Key", "type": "key", "mask": True,
-     "help": "In UniFi Network: Einstellungen → Control Plane → Integrations → API-Key erstellen. NAS Pulse liest nur, es ändert nichts"},
-    {"key": "unifi_site", "env": "NP_UNIFI_SITE", "group": "unifi", "label": "Site", "type": "opt", "help": "Leer = die erste (bei einer UDM gibt es meist nur eine)"},
-    {"key": "unifi_tls_verify", "env": "NP_UNIFI_TLS_VERIFY", "group": "unifi", "label": "Zertifikat prüfen", "type": "bool",
-     "help": "Aus lassen, solange die Konsole ihr eigenes Zertifikat nutzt (Standard)"},
+    {"key": "lang", "env": "NP_LANG", "group": "ui", "label": Txt("Sprache", "Language"), "type": "select",
+     "options": [["", Txt("Automatisch (Browser)", "Automatic (browser)")], ["de", "Deutsch"], ["en", "English"]],
+     "help": Txt("Automatisch: Sprache des Browsers. Meldungen und Benachrichtigungen kommen in der Sprache, mit der NAS Pulse zuletzt geöffnet wurde",
+                 "Automatic: the browser's language. Alerts and notifications use the language NAS Pulse was last opened in")},
+    {"key": "price_kwh", "env": "NP_PRICE_KWH", "group": "strom", "label": Txt("Fester Strompreis pro kWh", "Fixed electricity price per kWh"),
+     "type": "float", "min": 0, "max": 5, "step": 0.001,
+     "help": Txt("Gilt, solange keine Gemeinde gewählt ist. Mit Punkt oder Komma, z. B. 0.27",
+                 "Applies as long as no municipality is selected. Dot or comma, e.g. 0.27")},
+    {"key": "currency", "env": "NP_CURRENCY", "group": "strom", "label": Txt("Währung", "Currency"), "type": "select",
+     "options": [["", Txt("Automatisch", "Automatic")], ["CHF", "CHF"], ["€", "€ (Euro)"]],
+     "help": Txt("Automatisch: CHF, sobald eine Gemeinde gewählt ist, sonst €", "Automatic: CHF once a municipality is selected, otherwise €")},
+    {"key": "vat", "env": "NP_VAT", "group": "strom", "label": Txt("MWST auf den ElCom-Tarif", "VAT on the ElCom tariff"),
+     "type": "float", "min": 0, "max": 30, "step": 0.1, "unit": "%",
+     "help": Txt("Die ElCom veröffentlicht die Tarife ohne MWST. Schweiz seit 2024: 8,1 %",
+                 "ElCom publishes its tariffs excluding VAT. Switzerland since 2024: 8.1%")},
+    {"key": "power_extra_w", "env": "NP_POWER_EXTRA_W", "group": "strom", "label": Txt("Restlicher Verbrauch (ohne USV)", "Remaining consumption (without UPS)"),
+     "type": "float", "min": 0, "max": 1000, "step": 1, "unit": "W",
+     "help": Txt("Ohne USV misst NAS Pulse nur den Prozessor. Trag hier den Rest ein (Platten, Mainboard, Netzteil – typisch 20–60 W), dann stimmen Verbrauch und Kosten besser. Mit USV unwichtig",
+                 "Without a UPS, NAS Pulse only measures the processor. Enter the rest here (disks, mainboard, power supply – typically 20–60 W) for more accurate consumption and costs. Irrelevant with a UPS")},
+    {"key": "plug_url", "env": "NP_PLUG_URL", "group": "strom", "label": Txt("Messsteckdose (Shelly / Tasmota)", "Smart plug (Shelly / Tasmota)"), "type": "url",
+     "help": Txt("Misst den echten Verbrauch an der Steckdose, z. B. http://192.168.1.50. Gilt, wenn keine USV misst. Leer = aus",
+                 "Measures the actual consumption at the outlet, e.g. http://192.168.1.50. Used when no UPS is measuring. Empty = off")},
+    {"key": "notify_url", "env": "NP_NOTIFY_URL", "group": "notify", "label": Txt("Benachrichtigungs-Adresse", "Notification URL"), "type": "url", "secret": True,
+     "help": Txt("ntfy (https://ntfy.sh/geheimes-thema), Gotify (https://host/message?token=…) oder Discord-Webhook. Leer = aus",
+                 "ntfy (https://ntfy.sh/secret-topic), Gotify (https://host/message?token=…) or Discord webhook. Empty = off")},
+    {"key": "weekly_report", "env": "NP_WEEKLY_REPORT", "group": "notify", "label": Txt("Wochenbericht", "Weekly report"), "type": "bool",
+     "help": Txt("Jeden Montag um 8 Uhr: Strom und Kosten, Ausfälle, Spitzenlast, Plattentemperaturen, Speicher, Backups, Updates",
+                 "Every Monday at 8 am: power and costs, outages, peak load, disk temperatures, storage, backups, updates")},
+    {"key": "backup_max_days", "env": "NP_BACKUP_MAX_DAYS", "group": "backup", "label": Txt("Warnen, wenn kein Backup seit", "Warn if no backup for"),
+     "type": "float", "min": 0.5, "max": 60, "step": 0.5, "unit": Txt("Tagen", "days"),
+     "help": Txt("Gilt für alle Backups, die beim Melden keinen eigenen Wert (?days=7) mitschicken",
+                 "Applies to all backups that don't send their own value (?days=7) when reporting")},
+    {"key": "t_cpu_temp", "env": "NP_ALERT_CPU_TEMP", "group": "alerts", "label": Txt("CPU-Temperatur", "CPU temperature"), "type": "float", "min": 50, "max": 110, "unit": "°C",
+     "help": Txt("Warnung, wenn die CPU 30 Sekunden lang so heiss ist", "Warn when the CPU stays this hot for 30 seconds")},
+    {"key": "t_cpu_load", "env": "NP_ALERT_CPU_LOAD", "group": "alerts", "label": Txt("CPU-Auslastung", "CPU load"), "type": "float", "min": 10, "max": 100, "unit": "%",
+     "help": Txt("Warnung nach 5 Minuten Dauerlast", "Warn after 5 minutes of sustained load")},
+    {"key": "t_mem", "env": "NP_ALERT_MEM", "group": "alerts", "label": Txt("Arbeitsspeicher", "Memory (RAM)"), "type": "float", "min": 10, "max": 100, "unit": "%"},
+    {"key": "t_disk_temp", "env": "NP_ALERT_DISK_TEMP", "group": "alerts", "label": Txt("Festplatten-Temperatur", "Hard disk temperature"),
+     "type": "float", "min": 30, "max": 80, "unit": "°C"},
+    {"key": "t_nvme_temp", "env": "NP_ALERT_NVME_TEMP", "group": "alerts", "label": Txt("SSD/NVMe-Temperatur", "SSD/NVMe temperature"),
+     "type": "float", "min": 30, "max": 100, "unit": "°C"},
+    {"key": "allow_actions", "env": "NP_ALLOW_ACTIONS", "group": "actions", "label": Txt("Eingriffe erlauben", "Allow actions"), "type": "bool",
+     "help": Txt("Container und Prozesse aus NAS Pulse heraus stoppen, neu starten oder beenden",
+                 "Stop, restart or end containers and processes from within NAS Pulse")},
+    {"key": "history_days", "env": "NP_HISTORY_DAYS", "group": "history", "label": Txt("Verlauf aufbewahren", "Keep history for"),
+     "type": "int", "min": 1, "max": 365, "unit": Txt("Tage", "days"),
+     "help": Txt("Ältere Messwerte werden gelöscht. Pro Tag etwa 1–2 MB", "Older readings are deleted. About 1–2 MB per day")},
+    {"key": "history_every", "env": "NP_HISTORY_EVERY", "group": "history", "label": Txt("Messwert speichern alle", "Save a reading every"),
+     "type": "int", "min": 5, "max": 300, "unit": Txt("Sekunden", "seconds")},
+    {"key": "interval", "env": "NP_INTERVAL", "group": "history", "label": Txt("Live-Aktualisierung alle", "Live update every"),
+     "type": "float", "min": 1, "max": 30, "step": 0.5, "unit": Txt("Sekunden", "seconds"),
+     "help": Txt("Kürzer = flüssiger, braucht aber etwas mehr CPU", "Shorter = smoother, but uses a bit more CPU")},
+    {"key": "ping_targets", "env": "NP_PING_TARGETS", "group": "internet", "label": Txt("Ping-Ziele", "Ping targets"), "type": "list",
+     "help": Txt("Mit Komma getrennt. Ist keines erreichbar, gilt das Internet als ausgefallen",
+                 "Comma-separated. If none of them is reachable, the internet counts as down")},
+    {"key": "dns_test", "env": "NP_DNS_TEST", "group": "internet", "label": Txt("DNS-Test mit", "DNS test with"), "type": "str"},
+    {"key": "public_ip_url", "env": "NP_PUBLIC_IP_URL", "group": "internet", "label": Txt("Dienst für die öffentliche IP", "Public IP service"), "type": "url",
+     "help": Txt("Leer = nicht abfragen", "Empty = don't query")},
+    {"key": "speedtest_url", "env": "NP_SPEEDTEST_URL", "group": "internet", "label": Txt("Speedtest-Server", "Speedtest server"), "type": "url"},
+    {"key": "apcupsd", "env": "NP_APCUPSD", "group": "ups", "label": Txt("apcupsd (Unraid-USV)", "apcupsd (Unraid UPS)"), "type": "hostport",
+     "help": Txt("In Unraid unter Settings → UPS Settings eingebaut. Standard 127.0.0.1:3551",
+                 "Built into Unraid under Settings → UPS Settings. Default 127.0.0.1:3551")},
+    {"key": "nut", "env": "NP_NUT", "group": "ups", "label": Txt("NUT-Server", "NUT server"), "type": "hostport",
+     "help": Txt("Nur bei NUT-Plugin, z. B. 127.0.0.1:3493. Leer = aus", "Only with the NUT plugin, e.g. 127.0.0.1:3493. Empty = off")},
+    {"key": "modem_url", "env": "NP_MODEM_URL", "group": "modem", "label": Txt("Adresse des Modems", "Modem address"), "type": "url",
+     "help": Txt("Sagemcom-Glasfasermodem (z. B. Fiber Box), meist http://192.168.1.1. NAS Pulse liest nur, was auch die Login-Seite zeigt – ohne Passwort. Leer = aus",
+                 "Sagemcom fiber modem (e.g. Fiber Box), usually http://192.168.1.1. NAS Pulse only reads what the login page shows – no password. Empty = off")},
+    {"key": "unifi_url", "env": "NP_UNIFI_URL", "group": "unifi", "label": Txt("Adresse der UniFi-Konsole", "UniFi console address"), "type": "url",
+     "help": Txt("UDM/UCG/Cloud Key: deren eigene IP, z. B. https://192.168.1.1. UniFi OS Server (Windows/Linux): https://IP-des-Rechners:11443. Leer = aus",
+                 "UDM/UCG/Cloud Key: its own IP, e.g. https://192.168.1.1. UniFi OS Server (Windows/Linux): https://computer-IP:11443. Empty = off")},
+    {"key": "unifi_key", "env": "NP_UNIFI_KEY", "group": "unifi", "label": Txt("API-Key", "API key"), "type": "key", "mask": True,
+     "help": Txt("In UniFi Network: Einstellungen → Control Plane → Integrations → API-Key erstellen. NAS Pulse liest nur, es ändert nichts",
+                 "In UniFi Network: Settings → Control Plane → Integrations → Create API Key. NAS Pulse only reads, it changes nothing")},
+    {"key": "unifi_site", "env": "NP_UNIFI_SITE", "group": "unifi", "label": "Site", "type": "opt",
+     "help": Txt("Leer = die erste (bei einer UDM gibt es meist nur eine)", "Empty = the first one (a UDM usually has only one)")},
+    {"key": "unifi_tls_verify", "env": "NP_UNIFI_TLS_VERIFY", "group": "unifi", "label": Txt("Zertifikat prüfen", "Verify certificate"), "type": "bool",
+     "help": Txt("Aus lassen, solange die Konsole ihr eigenes Zertifikat nutzt (Standard)",
+                 "Leave off as long as the console uses its own certificate (default)")},
 ]
 FIELD = {f["key"]: f for f in FIELDS}
 
@@ -105,6 +143,7 @@ FIELD = {f["key"]: f for f in FIELDS}
 class Settings:
     def __init__(self) -> None:
         self.port = int(_env("NP_PORT", "8765"))
+        self.lang = (_env("NP_LANG", "") or "").strip().lower()  # leer = Browser
         self.demo = _env("NP_DEMO", "0") == "1"
         self.interval = max(1.0, float(_env("NP_INTERVAL", "2")))
         self.history_every = max(5, int(_env("NP_HISTORY_EVERY", "10")))
@@ -184,12 +223,25 @@ class Settings:
             try:
                 self._set(k, v)
             except (KeyError, ValueError, TypeError) as e:
-                log.warning("Einstellung %s ignoriert: %s", k, e)
+                en = self._boot_lang() == "en"
+                msg = e.args[0][en] if e.args and isinstance(e.args[0], Txt) else e
+                log.warning("Setting %s ignored: %s" if en else "Einstellung %s ignoriert: %s", k, msg)
+
+    def _boot_lang(self) -> str:
+        """Sprache für Meldungen beim Start, solange L() noch nicht geht (wie i18n.server_lang)."""
+        v = norm(self.lang)
+        if not v:
+            try:
+                v = norm((self.data_dir / "ui_lang").read_text(encoding="utf-8"))
+            except OSError:
+                v = ""
+        return v or ("de" if os.environ.get("TZ", "") in _DE_TZ else "en")
 
     # ------------------------------------------------------------ Oberfläche
-    def locked(self, key: str) -> str | None:
+    def locked(self, key: str) -> Txt | None:
+        """Grund, warum die Einstellung gesperrt ist (Txt: wird auch beim Start geprüft, ohne L())."""
         if key == "allow_actions" and os.environ.get("NP_ALLOW_ACTIONS") == "0":
-            return "Im Container-Template mit NP_ALLOW_ACTIONS=0 gesperrt"
+            return Txt("Im Container-Template mit NP_ALLOW_ACTIONS=0 gesperrt", "Locked by NP_ALLOW_ACTIONS=0 in the container template")
         return None
 
     @staticmethod
@@ -203,29 +255,30 @@ class Settings:
         if t in ("float", "int"):
             v = float(str(v).replace(",", ".").strip())
             if v != v or not (f.get("min", -1e9) <= v <= f.get("max", 1e9)):
-                raise ValueError(f"erlaubt: {f.get('min')} bis {f.get('max')}")
+                raise _err(f"erlaubt: {f.get('min')} bis {f.get('max')}", f"allowed: {f.get('min')} to {f.get('max')}")
             return int(round(v)) if t == "int" else v
         if t == "list":
             items = v if isinstance(v, list) else str(v).split(",")
             items = [str(x).strip() for x in items if str(x).strip()]
             if not items or len(items) > 10 or any(len(x) > 100 or " " in x for x in items):
-                raise ValueError("1–10 Adressen, mit Komma getrennt")
+                raise _err("1–10 Adressen, mit Komma getrennt", "1–10 addresses, comma-separated")
             return items
         v = str(v).strip()
         if len(v) > 500:
-            raise ValueError("zu lang")
+            raise _err("zu lang", "too long")
         if t == "select" and v not in [o[0] for o in f["options"]]:
-            raise ValueError("ungültige Auswahl")
+            raise _err("ungültige Auswahl", "invalid choice")
         if t == "url":
             return _url(v)
         if t == "key":
             if any(ch.isspace() for ch in v) or not v.isascii() or len(v) > 200:
-                raise ValueError("nur Buchstaben, Ziffern und Zeichen ohne Leerzeichen, höchstens 200")
+                raise _err("nur Buchstaben, Ziffern und Zeichen ohne Leerzeichen, höchstens 200",
+                           "only letters, digits and characters without spaces, at most 200")
             return v
         if t == "hostport":
             return _hostport(v)
         if t == "str" and not v:
-            raise ValueError("darf nicht leer sein")
+            raise _err("darf nicht leer sein", "must not be empty")
         return v
 
     def _set(self, key: str, v) -> None:
@@ -240,10 +293,10 @@ class Settings:
         errors: dict[str, str] = {}
         for k, v in changes.items():
             if k not in FIELD:
-                errors[k] = "unbekannte Einstellung"
+                errors[k] = str(Txt("unbekannte Einstellung", "unknown setting"))
                 continue
             if self.locked(k):
-                errors[k] = self.locked(k)
+                errors[k] = str(self.locked(k))
                 continue
             if v is None:
                 self.overrides.pop(k, None)
@@ -267,7 +320,7 @@ class Settings:
             val, cont = getattr(self, k), self.env_values[k]
             if f.get("mask"):  # Schlüssel nie an den Browser geben
                 val, cont = mask(val), mask(cont)
-            out.append({**f, "value": val, "container": cont, "custom": k in self.overrides, "locked": self.locked(k)})
+            out.append(tr({**f, "value": val, "container": cont, "custom": k in self.overrides, "locked": self.locked(k)}))
         return out
 
     # ------------------------------------------------------------ Passwort

@@ -16,6 +16,7 @@ import time
 from collections import deque
 
 from .config import S
+from .i18n import L, Txt
 
 log = logging.getLogger("naspulse")
 
@@ -24,9 +25,10 @@ ATA = {5: "realloc", 187: "uncorrect", 188: "timeout", 197: "pending", 198: "off
 NVME = {"percentage used": "wear", "media and data integrity errors": "media_err", "available spare": "spare",
         "power on hours": "hours", "unsafe shutdowns": "unsafe", "critical warning": "crit_warn"}
 BAD = ("realloc", "pending", "offline_unc", "uncorrect", "media_err")
-LABEL = {"realloc": "wiederzugewiesene Sektoren", "pending": "schwebende Sektoren", "offline_unc": "unlesbare Sektoren",
-         "uncorrect": "nicht korrigierbare Fehler", "media_err": "Medienfehler", "crc": "Übertragungsfehler (Kabel)",
-         "timeout": "Zeitüberschreitungen"}
+LABEL = {"realloc": Txt("wiederzugewiesene Sektoren", "reallocated sectors"), "pending": Txt("schwebende Sektoren", "pending sectors"),
+         "offline_unc": Txt("unlesbare Sektoren", "unreadable sectors"), "uncorrect": Txt("nicht korrigierbare Fehler", "uncorrectable errors"),
+         "media_err": Txt("Medienfehler", "media errors"), "crc": Txt("Übertragungsfehler (Kabel)", "transfer errors (cable)"),
+         "timeout": Txt("Zeitüberschreitungen", "timeouts")}  # nur in Meldungen (f-String löst Txt auf)
 
 _ATA_RX = re.compile(r"^\s*(\d{1,3})\s+\S+\s+0x[0-9a-fA-F]{4}\s+\d+\s+\d+\s+[\d-]+\s+\S+\s+\S+\s+\S+\s+(\d+)")
 # smartctl -x: Flags als Buchstaben (PO--CK) und eine Spalte weniger
@@ -134,21 +136,24 @@ class DiskWatch:
                 changed = True
                 for k in BAD:  # schon beim ersten Blick auffällig
                     if a.get(k):
-                        self._emit("warn", f"{d['name']}: {a[k]} {LABEL[k]} (SMART)")
+                        self._emit("warn", f"{d['name']}: {a[k]} {LABEL[k]} (SMART)")  # LABEL[k] wird im f-String übersetzt
             else:
                 last = rec["last"]
                 for k in BAD + ("crc",):
                     if a.get(k) is not None and a[k] > (last.get(k) or 0):
                         diff = a[k] - (last.get(k) or 0)
                         if k == "crc":
-                            self._emit("warn", f"{d['name']}: {diff} neue Übertragungsfehler – SATA-Kabel oder Stecker prüfen")
+                            self._emit("warn", L(f"{d['name']}: {diff} neue Übertragungsfehler – SATA-Kabel oder Stecker prüfen",
+                                                f"{d['name']}: {diff} new transfer errors – check the SATA cable or connector"))
                         else:
                             self._emit("crit" if k in ("pending", "offline_unc", "uncorrect", "media_err") else "warn",
-                                       f"{d['name']} wird schlechter: +{diff} {LABEL[k]} (jetzt {a[k]})")
+                                       L(f"{d['name']} wird schlechter: +{diff} {LABEL[k]} (jetzt {a[k]})",
+                                         f"{d['name']} is getting worse: +{diff} {LABEL[k]} (now {a[k]})"))
                 if a.get("health") == "FAILED" and last.get("health") != "FAILED":
-                    self._emit("crit", f"{d['name']}: SMART-Selbsttest meldet FAILED – Platte bald ersetzen")
+                    self._emit("crit", L(f"{d['name']}: SMART-Selbsttest meldet FAILED – Platte bald ersetzen",
+                                        f"{d['name']}: SMART self-test reports FAILED – replace the disk soon"))
                 if (a.get("wear") or 0) >= 90 > (last.get("wear") or 0):
-                    self._emit("warn", f"{d['name']}: SSD zu {a['wear']} % abgenutzt")
+                    self._emit("warn", L(f"{d['name']}: SSD zu {a['wear']} % abgenutzt", f"{d['name']}: SSD {a['wear']} % worn"))
                 if a != last:
                     rec.update(last=a, last_ts=now, name=d["name"])
                     changed = True
@@ -177,7 +182,7 @@ class DiskWatch:
                       if g["read_bps"] + g["write_bps"] > 20_000][:3]
                 par = ((snap.get("disks") or {}).get("unraid") or {}).get("parity") or {}
                 if par.get("active"):
-                    by.insert(0, par.get("label") or "Parität")
+                    by.insert(0, par.get("label") or L("Parität", "Parity"))
                 self.wakes.append({"ts": round(now), "disk": d["name"], "by": by})
                 self._save(self.f_wakes, list(self.wakes))
             self.prev_sleep[d["name"]] = s
@@ -190,7 +195,7 @@ class DiskWatch:
             w = [x for x in self.wakes if x["disk"] == d["name"] and x["ts"] >= day]
             causes: dict[str, int] = {}
             for x in w:
-                for b in x["by"] or ["unbekannt"]:
+                for b in x["by"] or [L("unbekannt", "unknown")]:
                     causes[b] = causes.get(b, 0) + 1
             rows.append({"name": d["name"], "asleep": bool(d.get("spun_down")), "sleep_pct": round(avg * 100, 1) if avg is not None else None,
                          "wakes": len(w), "last_wake": w[-1] if w else None,
@@ -248,7 +253,8 @@ class DiskWatch:
                     row["status"] = "crit" if row["days_left"] < 30 else "warn" if row["days_left"] < 90 else "ok"
                     if row["days_left"] < 60 and now - self._cap_warned.get(k, 0) > 7 * 86400:
                         self._cap_warned[k] = now
-                        self._emit("warn", f"{name} ist in ca. {row['days_left']:.0f} Tagen voll (Zuwachs {row['per_day'] / 1e9:.1f} GB pro Tag)")
+                        self._emit("warn", L(f"{name} ist in ca. {row['days_left']:.0f} Tagen voll (Zuwachs {row['per_day'] / 1e9:.1f} GB pro Tag)",
+                                             f"{name} full in about {row['days_left']:.0f} days (growing {row['per_day'] / 1e9:.1f} GB per day)"))
             rows.append(row)
         self.state["capacity"] = rows
 
@@ -266,7 +272,7 @@ class DiskWatch:
             try:
                 self._smart(devices)
             except Exception:
-                log.exception("SMART-Auswertung fehlgeschlagen")
+                log.exception(L("SMART-Auswertung fehlgeschlagen", "SMART evaluation failed"))
 
     @staticmethod
     def history_values(unraid: dict | None) -> dict:

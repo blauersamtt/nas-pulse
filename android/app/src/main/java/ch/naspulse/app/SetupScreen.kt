@@ -46,6 +46,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -75,6 +77,7 @@ class Addr(initial: String) {
 @Composable
 fun SetupScreen(prefs: Prefs, canCancel: Boolean, onDone: () -> Unit, onCancel: () -> Unit) {
     val p = LocalPal.current
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val local = remember { Addr(Net.display(prefs.local)) }
     val ts = remember { Addr(Net.display(prefs.tailscale)) }
@@ -100,7 +103,7 @@ fun SetupScreen(prefs: Prefs, canCancel: Boolean, onDone: () -> Unit, onCancel: 
         try {
             val info = Net.discover(base)
             name = info.name
-            me.state = Check.Found(info.name, if (info.outdated) "Server-Version zu alt für automatisches Ausfüllen – NAS Pulse auf dem Server aktualisieren" else null)
+            me.state = Check.Found(info.name, if (info.outdated) ctx.getString(R.string.setup_server_outdated) else null)
             val candidates = if (meIsLocal) info.tailscale else info.lan
             val port = Net.portOf(base).takeIf { it > 0 } ?: info.port
             if (candidates.isNotEmpty() && (other.text.isBlank() || other.auto)) {
@@ -112,13 +115,13 @@ fun SetupScreen(prefs: Prefs, canCancel: Boolean, onDone: () -> Unit, onCancel: 
             }
             if (meIsLocal) {
                 tsHint = if (info.knowsAddresses && info.tailscale.isEmpty() && ts.text.isBlank())
-                    "Auf dem Server ist Tailscale nicht aktiv. Nur nötig, wenn du NAS Pulse auch unterwegs öffnen willst." else null
+                    ctx.getString(R.string.setup_ts_inactive) else null
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             android.util.Log.w("NPApp", "Prüfung von $base fehlgeschlagen", e)
-            me.state = Check.Failed(Net.friendly(e, tailscale = !meIsLocal))
+            me.state = Check.Failed(Net.friendly(ctx, e, tailscale = !meIsLocal))
         }
     }
 
@@ -152,7 +155,7 @@ fun SetupScreen(prefs: Prefs, canCancel: Boolean, onDone: () -> Unit, onCancel: 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = Net.friendly(e)
+                error = Net.friendly(ctx, e)
             } finally {
                 busy = false
             }
@@ -172,7 +175,7 @@ fun SetupScreen(prefs: Prefs, canCancel: Boolean, onDone: () -> Unit, onCancel: 
             TextButton(onClick = onCancel, contentPadding = PaddingValues(horizontal = 4.dp)) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, tint = p.text)
                 Spacer(Modifier.width(6.dp))
-                Text("Zurück", color = p.text, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.back), color = p.text, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(8.dp))
         } else {
@@ -181,25 +184,31 @@ fun SetupScreen(prefs: Prefs, canCancel: Boolean, onDone: () -> Unit, onCancel: 
         Logo()
         Spacer(Modifier.height(20.dp))
         Text(
-            if (canCancel) "Verbindung" else "Mit deinem Server verbinden",
+            stringResource(if (canCancel) R.string.connection else R.string.setup_title_new),
             color = p.text, fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.6).sp,
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Trag eine Adresse ein – die zweite holt sich die App automatisch vom Server.",
+            stringResource(R.string.setup_intro),
             color = p.muted, fontSize = 15.sp, lineHeight = 21.sp,
         )
         Spacer(Modifier.height(26.dp))
 
-        SectionLabel("Adressen")
+        SectionLabel(stringResource(R.string.setup_section_addresses))
         Section {
-            AddressRow(Icons.Rounded.Wifi, "Zuhause", "Lokale IP im WLAN", local, "z. B. 192.168.1.165", null) {
+            AddressRow(
+                Icons.Rounded.Wifi, stringResource(R.string.home), stringResource(R.string.setup_local_sub), local,
+                stringResource(R.string.setup_local_placeholder), null,
+            ) {
                 local.text = it
                 local.auto = false
                 error = null
             }
             HorizontalDivider(color = p.line)
-            AddressRow(Icons.Rounded.VpnLock, "Unterwegs", "Tailscale-IP, beginnt mit 100.", ts, "z. B. 100.101.102.103", tsHint) {
+            AddressRow(
+                Icons.Rounded.VpnLock, stringResource(R.string.away), stringResource(R.string.setup_ts_sub), ts,
+                stringResource(R.string.setup_ts_placeholder), tsHint,
+            ) {
                 ts.text = it
                 ts.auto = false
                 error = null
@@ -207,13 +216,13 @@ fun SetupScreen(prefs: Prefs, canCancel: Boolean, onDone: () -> Unit, onCancel: 
         }
         Spacer(Modifier.height(22.dp))
 
-        SectionLabel("Anmeldung")
+        SectionLabel(stringResource(R.string.setup_section_signin))
         Section {
             Column(Modifier.padding(16.dp)) {
                 Input(
                     value = pw,
                     onChange = { pw = it; error = null },
-                    placeholder = if (session != null) "Leer lassen = angemeldet bleiben" else "Passwort von NAS Pulse",
+                    placeholder = stringResource(if (session != null) R.string.setup_pw_keep else R.string.setup_pw_placeholder),
                     keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done, autoCorrectEnabled = false),
                     actions = KeyboardActions(onDone = { connect() }),
                     visual = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
@@ -221,14 +230,14 @@ fun SetupScreen(prefs: Prefs, canCancel: Boolean, onDone: () -> Unit, onCancel: 
                         IconButton(onClick = { showPw = !showPw }) {
                             Icon(
                                 if (showPw) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                if (showPw) "Passwort verbergen" else "Passwort zeigen",
+                                stringResource(if (showPw) R.string.setup_pw_hide else R.string.setup_pw_show),
                                 tint = p.muted,
                             )
                         }
                     },
                 )
                 Spacer(Modifier.height(8.dp))
-                Text("Das Passwort wird nicht gespeichert, nur die Anmeldung (30 Tage).", color = p.muted, fontSize = 12.5.sp)
+                Text(stringResource(R.string.setup_pw_note), color = p.muted, fontSize = 12.5.sp)
             }
         }
 
@@ -238,7 +247,7 @@ fun SetupScreen(prefs: Prefs, canCancel: Boolean, onDone: () -> Unit, onCancel: 
         }
         Spacer(Modifier.height(24.dp))
         PillButton(
-            text = if (canCancel) "Speichern" else "Verbinden",
+            text = stringResource(if (canCancel) R.string.save else R.string.connect),
             onClick = { connect() },
             enabled = canConnect,
             busy = busy,
@@ -246,7 +255,7 @@ fun SetupScreen(prefs: Prefs, canCancel: Boolean, onDone: () -> Unit, onCancel: 
         )
         Spacer(Modifier.height(14.dp))
         Text(
-            "Die App wählt selbst: zuhause die lokale Adresse, sonst Tailscale. Für unterwegs muss die Tailscale-App auf dem Handy verbunden sein.",
+            stringResource(R.string.setup_footer),
             color = p.muted, fontSize = 12.5.sp, lineHeight = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(28.dp))
@@ -276,7 +285,7 @@ private fun AddressRow(
             }
             if (a.auto) {
                 Text(
-                    "automatisch", color = Color14, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    stringResource(R.string.setup_auto_badge), color = Color14, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.clip(RoundedCornerShape(50)).background(p.mint).padding(horizontal = 9.dp, vertical = 3.dp),
                 )
             }
@@ -291,15 +300,15 @@ private fun AddressRow(
         Spacer(Modifier.height(10.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when (val s = a.state) {
-                Check.Idle -> if (hint == null) Text("IP-Adresse oder Name – Port 8765 wird ergänzt", color = p.muted, fontSize = 12.5.sp)
-                Check.Busy -> Pill(Tone.NEUTRAL, "Prüfe…", busy = true)
+                Check.Idle -> if (hint == null) Text(stringResource(R.string.setup_addr_hint), color = p.muted, fontSize = 12.5.sp)
+                Check.Busy -> Pill(Tone.NEUTRAL, stringResource(R.string.setup_checking), busy = true)
                 is Check.Found -> {
-                    Pill(Tone.OK, "NAS Pulse gefunden · ${s.name}")
+                    Pill(Tone.OK, stringResource(R.string.setup_found, s.name))
                     s.note?.let { Pill(Tone.WARN, it) }
                 }
                 is Check.Failed -> Pill(
                     if (a.auto) Tone.WARN else Tone.BAD,
-                    if (a.auto) "Vom Server übernommen. ${s.msg}" else s.msg,
+                    if (a.auto) stringResource(R.string.setup_from_server, s.msg) else s.msg,
                 )
             }
             hint?.let { Text(it, color = p.muted, fontSize = 12.5.sp, lineHeight = 17.sp) }

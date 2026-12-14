@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 import httpx
 
 from .config import S
+from .i18n import L
 from .store import compute_stats, notify
 
 log = logging.getLogger("naspulse")
@@ -50,7 +51,8 @@ def _base(url: str) -> str:
 async def fetch_plug(url: str) -> dict:
     """Leistung einer Shelly- (Gen1–3) oder Tasmota-Steckdose lesen. Probiert die Schnittstellen der Reihe nach."""
     base = _base(url)
-    lock = "Die Steckdose verlangt ein Passwort – für das lokale Netz in der App ausschalten"
+    lock = L("Die Steckdose verlangt ein Passwort – für das lokale Netz in der App ausschalten",
+             "The plug requires a password – turn that off for the local network in its app")
     async with httpx.AsyncClient(timeout=5, follow_redirects=True) as c:
         r = await c.get(f"{base}/rpc/Shelly.GetStatus")  # Shelly Plus/Pro/Gen3
         if r.status_code == 401:
@@ -80,16 +82,19 @@ async def fetch_plug(url: str) -> dict:
         if "Power" in en:
             p = en["Power"][0] if isinstance(en["Power"], list) else en["Power"]
             return {"kind": "Tasmota", "watts": float(p), "kwh": en.get("Total")}
-    raise ValueError("Keine Shelly- oder Tasmota-Steckdose mit Strommessung gefunden")
+    raise ValueError(L("Keine Shelly- oder Tasmota-Steckdose mit Strommessung gefunden",
+                       "No Shelly or Tasmota plug with power metering found"))
 
 
 def plug_error(e: Exception) -> str:
     if isinstance(e, (PermissionError, ValueError)):
         return str(e)
     if isinstance(e, httpx.TimeoutException):
-        return "Zeitüberschreitung – ist die Steckdose eingeschaltet und im WLAN?"
+        return L("Zeitüberschreitung – ist die Steckdose eingeschaltet und im WLAN?",
+                 "Timed out – is the plug switched on and connected to Wi-Fi?")
     if isinstance(e, httpx.ConnectError):
-        return "Keine Verbindung – Adresse prüfen (z. B. http://192.168.1.50)"
+        return L("Keine Verbindung – Adresse prüfen (z. B. http://192.168.1.50)",
+                 "No connection – check the address (e.g. http://192.168.1.50)")
     return f"{type(e).__name__}: {e}"[:160]
 
 
@@ -114,12 +119,12 @@ class Plug:
             d = await fetch_plug(url)
             self.state = {"enabled": True, "ok": True, "error": None, "ts": time.time(), "url": _base(url), **d}
             if was_ok is False and self.on_event:
-                self.on_event("info", "power", "Messsteckdose wieder erreichbar")
+                self.on_event("info", "power", L("Messsteckdose wieder erreichbar", "Smart plug reachable again"))
         except Exception as e:
             msg = plug_error(e)
             self.state.update(enabled=True, ok=False, error=msg, ts_err=time.time())
             if was_ok and self.on_event:
-                self.on_event("warn", "power", f"Messsteckdose nicht erreichbar: {msg}")
+                self.on_event("warn", "power", L(f"Messsteckdose nicht erreichbar: {msg}", f"Smart plug unreachable: {msg}"))
 
     async def loop(self) -> None:
         while True:
@@ -157,7 +162,7 @@ def duplicacy_report(d: dict, job: str) -> tuple[str, bool, str, dict]:
             "size": num("total_file_size"), "new_files": int(num("new_files")), "new_size": num("new_file_size"),
             "uploaded": num("upload_chunk_size")}
     ok = result.lower() == "success"
-    return job, ok, "" if ok else f"Duplicacy meldet: {result or 'unbekannt'}", info
+    return job, ok, "" if ok else L(f"Duplicacy meldet: {result or 'unbekannt'}", f"Duplicacy reports: {result or 'unknown'}"), info
 
 
 class Backups:
@@ -194,9 +199,9 @@ class Backups:
 
     def ping(self, job: str, ok: bool = True, msg: str = "", days: float | None = None, info: dict | None = None) -> dict:
         if not JOB_RX.match(job):
-            raise ValueError("Name: Buchstaben, Ziffern, . _ - (höchstens 40 Zeichen)")
+            raise ValueError(L("Name: Buchstaben, Ziffern, . _ - (höchstens 40 Zeichen)", "Name: letters, digits, . _ - (at most 40 characters)"))
         if job not in self.jobs and len(self.jobs) >= 30:
-            raise ValueError("Höchstens 30 Backups")
+            raise ValueError(L("Höchstens 30 Backups", "At most 30 backups"))
         now = time.time()
         j = self.jobs.setdefault(job, {"first_ts": now, "count": 0})
         bad_before = j.get("overdue") or j.get("status") == "fail"
@@ -208,9 +213,9 @@ class Backups:
         if ok:
             j["last_ok_ts"], j["overdue"] = now, False
             if bad_before:
-                self._emit("info", f"Backup „{job}“ wieder erfolgreich")
+                self._emit("info", L(f"Backup „{job}“ wieder erfolgreich", f"Backup “{job}” succeeded again"))
         else:
-            self._emit("warn", f"Backup „{job}“ ist fehlgeschlagen" + (f": {msg[:120]}" if msg else ""))
+            self._emit("warn", L(f"Backup „{job}“ ist fehlgeschlagen", f"Backup “{job}” failed") + (f": {msg[:120]}" if msg else ""))
         _save(self.f, self.jobs)
         return j
 
@@ -225,7 +230,9 @@ class Backups:
             ref = j.get("last_ok_ts") or j["first_ts"]
             if now - ref > limit and not j.get("overdue"):
                 j["overdue"], changed = True, True
-                self._emit("warn", f"Backup „{name}“ ist seit {(now - ref) / 86400:.0f} Tagen nicht mehr gelaufen")
+                days = (now - ref) / 86400
+                self._emit("warn", L(f"Backup „{name}“ ist seit {days:.0f} Tagen nicht mehr gelaufen",
+                                     f"Backup “{name}” has not run for {days:.0f} days"))
         if changed:
             _save(self.f, self.jobs)
 
@@ -288,7 +295,7 @@ async def remote_digest(c: httpx.AsyncClient, host: str, repo: str, tag: str, to
     if r.status_code == 401:  # anonymes Token holen (Docker Hub, ghcr.io, lscr.io …)
         ch = _challenge(r.headers.get("www-authenticate", ""))
         if not ch.get("realm"):
-            raise PermissionError("Registry verlangt eine Anmeldung")
+            raise PermissionError(L("Registry verlangt eine Anmeldung", "Registry requires a login"))
         params = {k: v for k, v in (("service", ch.get("service")), ("scope", ch.get("scope") or f"repository:{repo}:pull")) if v}
         t = await c.get(ch["realm"], params=params)
         t.raise_for_status()
@@ -297,7 +304,7 @@ async def remote_digest(c: httpx.AsyncClient, host: str, repo: str, tag: str, to
         hdr["Authorization"] = f"Bearer {tk}"
         r = await c.head(url, headers=hdr)
     if r.status_code == 404:
-        raise LookupError("Image oder Tag nicht (mehr) in der Registry")
+        raise LookupError(L("Image oder Tag nicht (mehr) in der Registry", "Image or tag not (or no longer) in the registry"))
     r.raise_for_status()
     dg = r.headers.get("docker-content-digest")
     if not dg:  # manche Registries liefern den Digest nur beim GET
@@ -357,7 +364,7 @@ class ImageUpdates:
             _save(self.f, {"checked_ts": self.state["checked_ts"], "items": res})
             new = sorted(n for n, x in res.items() if x["status"] == "update" and n not in old)
             if new and self.on_event:
-                self.on_event("info", "container", "Update verfügbar: " + ", ".join(new))
+                self.on_event("info", "container", L("Update verfügbar: ", "Update available: ") + ", ".join(new))
         finally:
             self.state["running"] = False
         return self.state
@@ -374,7 +381,7 @@ class ImageUpdates:
                 try:
                     await self.check()
                 except Exception:
-                    log.exception("Update-Prüfung fehlgeschlagen")
+                    log.exception(L("Update-Prüfung fehlgeschlagen", "Update check failed"))
             await asyncio.sleep(600)
 
 
@@ -391,42 +398,54 @@ class WeeklyReport:
         r = compute_stats(e.store, "week", mon, S.power_extra_w, e.tariff.price(), False)
         t, cur = r["total"], e.tariff.currency
         s_ts, e_ts = r["start"], r["end"]
-        L = [f"Woche {r['label']}"]
+        out = [L(f"Woche {r['label']}", r["label"])]  # englisches Label beginnt schon mit „Week“
         if t["kwh"] is not None:
-            L.append(f"⚡ Strom: {t['kwh']:.1f} kWh · {t['cost']:.2f} {cur} (Ø {t['w_avg']:.0f} W)")
+            out.append(L(f"⚡ Strom: {t['kwh']:.1f} kWh · {t['cost']:.2f} {cur} (Ø {t['w_avg']:.0f} W)",
+                         f"⚡ Power: {t['kwh']:.1f} kWh · {t['cost']:.2f} {cur} (avg {t['w_avg']:.0f} W)"))
         if t["cpu"] is not None:
-            L.append(f"🖥 CPU Ø {t['cpu']:.0f} %, Spitze {t['cpu_max']:.0f} %"
-                     + (f" · Temperatur max {t['temp_max']:.0f} °C" if t["temp_max"] is not None else ""))
+            tmax = t["temp_max"]
+            out.append(L(f"🖥 CPU Ø {t['cpu']:.0f} %, Spitze {t['cpu_max']:.0f} %"
+                         + (f" · Temperatur max {tmax:.0f} °C" if tmax is not None else ""),
+                         f"🖥 CPU avg {t['cpu']:.0f}%, peak {t['cpu_max']:.0f}%"
+                         + (f" · temperature max {tmax:.0f} °C" if tmax is not None else "")))
         if t["up"] is not None:
             down = (1 - t["up"] / 100) * t["hours"] * 60
-            L.append("🌐 Internet: " + (f"≈ {down:.0f} min Ausfall" if down >= 1 else "keine Ausfälle")
-                     + (f", Ø {t['ms']:.0f} ms" if t["ms"] is not None else ""))
+            ms = t["ms"]
+            out.append("🌐 Internet: "
+                       + (L(f"≈ {down:.0f} min Ausfall", f"≈ {down:.0f} min of outages") if down >= 1 else L("keine Ausfälle", "no outages"))
+                       + ((L(f", Ø {ms:.0f} ms", f", avg {ms:.0f} ms")) if ms is not None else ""))
         if t["rx"] is not None:
-            L.append(f"↕ Daten: {t['rx'] / 1e9:.0f} GB empfangen, {t['tx'] / 1e9:.0f} GB gesendet")
+            rx, tx = t["rx"] / 1e9, t["tx"] / 1e9
+            out.append(L(f"↕ Daten: {rx:.0f} GB empfangen, {tx:.0f} GB gesendet", f"↕ Data: {rx:.0f} GB received, {tx:.0f} GB sent"))
         dt = e.store.hourly_max_like("disk_t:", s_ts, e_ts)
         if dt:
             hot = sorted(dt.items(), key=lambda kv: -kv[1])[:3]
-            L.append("🌡 Platten max: " + ", ".join(f"{k} {v:.0f} °C" for k, v in hot))
+            out.append(L("🌡 Platten max: ", "🌡 Max disk temperatures: ") + ", ".join(f"{k} {v:.0f} °C" for k, v in hot))
         ev = e.store.event_counts(s_ts, e_ts)
         if ev.get("crit") or ev.get("warn"):
-            L.append(f"⚠ Meldungen: {ev.get('crit', 0)} kritisch, {ev.get('warn', 0)} Warnungen")
+            nc, nw = ev.get("crit", 0), ev.get("warn", 0)
+            out.append(L(f"⚠ Meldungen: {nc} kritisch, {nw} Warnungen",
+                         f"⚠ Events: {nc} critical, {nw} warning{'' if nw == 1 else 's'}"))
         dw = e.diskwatch.state
         for c in dw.get("capacity") or []:
             if c.get("days_left") is not None:
-                L.append(f"💾 {c['name']}: {c['pct']:.0f} % belegt, voll in ca. {c['days_left']:.0f} Tagen")
+                out.append(L(f"💾 {c['name']}: {c['pct']:.0f} % belegt, voll in ca. {c['days_left']:.0f} Tagen",
+                             f"💾 {c['name']}: {c['pct']:.0f}% used, full in about {c['days_left']:.0f} days"))
             else:
-                L.append(f"💾 {c['name']}: {c['pct']:.0f} % belegt")
+                out.append(L(f"💾 {c['name']}: {c['pct']:.0f} % belegt", f"💾 {c['name']}: {c['pct']:.0f}% used"))
         bad = [x["name"] for x in dw.get("smart") or [] if x["level"] != "ok"]
         if bad:
-            L.append("🩺 SMART auffällig: " + ", ".join(bad))
+            out.append(L("🩺 SMART auffällig: ", "🩺 SMART warnings: ") + ", ".join(bad))
         bk = e.backups.view()
         late = [b["name"] for b in bk if b["overdue"] or b["status"] == "fail"]
         if bk:
-            L.append("🗄 Backups: " + (f"Problem bei {', '.join(late)}" if late else f"alle {len(bk)} in Ordnung"))
+            out.append("🗄 Backups: "
+                       + (L(f"Problem bei {', '.join(late)}", f"problem with {', '.join(late)}") if late
+                          else L(f"alle {len(bk)} in Ordnung", f"all {len(bk)} OK")))
         up = [n for n, x in (e.updates.state.get("items") or {}).items() if x.get("status") == "update"]
         if up:
-            L.append(f"⬆ Container-Updates: {', '.join(sorted(up)[:8])}" + (" …" if len(up) > 8 else ""))
-        return "NAS Pulse – Wochenbericht", "\n".join(L)
+            out.append(L("⬆ Container-Updates: ", "⬆ Container updates: ") + ", ".join(sorted(up)[:8]) + (" …" if len(up) > 8 else ""))
+        return L("NAS Pulse – Wochenbericht", "NAS Pulse – Weekly report"), "\n".join(out)
 
     async def send(self) -> str | None:
         title, text = await asyncio.to_thread(self.build)

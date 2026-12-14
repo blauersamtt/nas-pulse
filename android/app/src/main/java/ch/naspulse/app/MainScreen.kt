@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -156,7 +157,7 @@ class Controller(private val ctx: Context, val prefs: Prefs, private val scope: 
             }
             val changed = r != route || web.url.isNullOrEmpty() || web.url == "about:blank" || phase == Phase.OFFLINE
             route = r
-            routeLabel = r.label
+            routeLabel = ctx.getString(r.label)
             if (changed) {
                 val frag = web.url?.let { Uri.parse(it).fragment }.orEmpty()
                 web.loadUrl(base(r) + "/" + if (frag.isNotEmpty()) "#$frag" else "")
@@ -198,7 +199,7 @@ class Controller(private val ctx: Context, val prefs: Prefs, private val scope: 
 
     private fun pageFinished(view: WebView, url: String?) {
         if (url == null || !isOwn(url)) return
-        view.evaluateJavascript(INJECT, null)
+        view.evaluateJavascript(INJECT.replace("__NP_ARIA__", org.json.JSONObject.quote(ctx.getString(R.string.web_conn_aria))), null)
         // Anmeldung auf die andere Adresse übertragen, damit ein Wechsel WLAN ↔ Tailscale ohne neues Login klappt
         val r = route ?: return
         val other = base(if (r == Route.LOCAL) Route.TAILSCALE else Route.LOCAL)
@@ -253,7 +254,7 @@ class Controller(private val ctx: Context, val prefs: Prefs, private val scope: 
       r = document.createElement('b'); r.id = 'np-route';
       c.appendChild(r);
       c.setAttribute('role', 'button');
-      c.setAttribute('aria-label', 'Verbindung der App anzeigen');
+      c.setAttribute('aria-label', __NP_ARIA__);
       c.addEventListener('click', function(){ NPApp.openConnection(); });
     }
     r.textContent = NPApp.route();
@@ -363,9 +364,12 @@ private fun Searching(name: String) {
     ) {
         Logo(64.dp)
         Spacer(Modifier.height(22.dp))
-        Text("Verbinde mit ${name.ifBlank { "NAS Pulse" }}…", color = p.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            stringResource(R.string.main_connecting, name.ifBlank { stringResource(R.string.app_name) }),
+            color = p.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+        )
         Spacer(Modifier.height(6.dp))
-        Text("Zuhause wird zuerst geprüft, sonst Tailscale.", color = p.muted, fontSize = 13.5.sp)
+        Text(stringResource(R.string.main_connecting_sub), color = p.muted, fontSize = 13.5.sp)
         Spacer(Modifier.height(22.dp))
         LinearProgressIndicator(
             modifier = Modifier.width(140.dp).height(4.dp).clip(RoundedCornerShape(50)),
@@ -384,15 +388,15 @@ private fun Offline(ctl: Controller, onEdit: () -> Unit) {
     ) {
         Logo()
         Spacer(Modifier.height(20.dp))
-        Text("Server nicht erreichbar", color = p.text, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp)
+        Text(stringResource(R.string.offline_title), color = p.text, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp)
         Spacer(Modifier.height(8.dp))
-        Text("Weder zuhause noch über Tailscale. Die App versucht es alle paar Sekunden erneut.", color = p.muted, fontSize = 15.sp, lineHeight = 21.sp)
+        Text(stringResource(R.string.offline_body), color = p.muted, fontSize = 15.sp, lineHeight = 21.sp)
         Spacer(Modifier.height(22.dp))
         RouteList(ctl)
         Spacer(Modifier.height(22.dp))
-        PillButton("Erneut versuchen", { ctl.connect(true) }, Modifier.fillMaxWidth())
+        PillButton(stringResource(R.string.retry), { ctl.connect(true) }, Modifier.fillMaxWidth())
         Spacer(Modifier.height(10.dp))
-        PillButton("Adressen ändern", onEdit, Modifier.fillMaxWidth(), primary = false)
+        PillButton(stringResource(R.string.change_addresses), onEdit, Modifier.fillMaxWidth(), primary = false)
     }
 }
 
@@ -400,9 +404,9 @@ private fun Offline(ctl: Controller, onEdit: () -> Unit) {
 private fun RouteList(ctl: Controller) {
     val p = LocalPal.current
     Section {
-        RouteRow(Icons.Rounded.Wifi, "Zuhause", ctl.prefs.local, ctl.localOk, ctl.phase == Phase.WEB && ctl.route == Route.LOCAL)
+        RouteRow(Icons.Rounded.Wifi, stringResource(R.string.home), ctl.prefs.local, ctl.localOk, ctl.phase == Phase.WEB && ctl.route == Route.LOCAL)
         HorizontalDivider(color = p.line)
-        RouteRow(Icons.Rounded.VpnLock, "Unterwegs · Tailscale", ctl.prefs.tailscale, ctl.tsOk, ctl.phase == Phase.WEB && ctl.route == Route.TAILSCALE)
+        RouteRow(Icons.Rounded.VpnLock, stringResource(R.string.route_row_away), ctl.prefs.tailscale, ctl.tsOk, ctl.phase == Phase.WEB && ctl.route == Route.TAILSCALE)
     }
 }
 
@@ -416,15 +420,15 @@ private fun RouteRow(icon: ImageVector, title: String, base: String, ok: Boolean
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = p.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Text(if (base.isEmpty()) "nicht eingetragen" else Net.display(base), color = p.muted, fontSize = 12.5.sp)
+            Text(if (base.isEmpty()) stringResource(R.string.not_set) else Net.display(base), color = p.muted, fontSize = 12.5.sp)
         }
         Spacer(Modifier.width(8.dp))
         when {
             base.isEmpty() -> Pill(Tone.NEUTRAL, "–")
-            ok == null -> Pill(Tone.NEUTRAL, "prüfe", busy = true)
-            ok && active -> Pill(Tone.OK, "aktiv")
-            ok -> Pill(Tone.OK, "erreichbar")
-            else -> Pill(Tone.BAD, "nicht erreichbar")
+            ok == null -> Pill(Tone.NEUTRAL, stringResource(R.string.status_checking), busy = true)
+            ok && active -> Pill(Tone.OK, stringResource(R.string.status_active))
+            ok -> Pill(Tone.OK, stringResource(R.string.status_reachable))
+            else -> Pill(Tone.BAD, stringResource(R.string.status_unreachable))
         }
     }
 }
@@ -440,8 +444,8 @@ private fun ConnectionSheet(ctl: Controller, onEdit: () -> Unit, onLogout: () ->
                 Logo(44.dp)
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text("Verbindung", color = p.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                    Text(ctl.prefs.name.ifBlank { "NAS Pulse" }, color = p.muted, fontSize = 13.sp)
+                    Text(stringResource(R.string.connection), color = p.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text(ctl.prefs.name.ifBlank { stringResource(R.string.app_name) }, color = p.muted, fontSize = 13.sp)
                 }
             }
             Spacer(Modifier.height(18.dp))
@@ -453,22 +457,22 @@ private fun ConnectionSheet(ctl: Controller, onEdit: () -> Unit, onLogout: () ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(9.dp).clip(CircleShape).background(if (r != null) p.up else p.down))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (r != null) "Verbunden" else "Getrennt", color = if (r != null) p.up else p.down, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(stringResource(if (r != null) R.string.connected else R.string.disconnected), color = if (r != null) p.up else p.down, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(6.dp))
-                Text(r?.long ?: "Kein Weg zum Server", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(r?.long ?: R.string.no_route), color = p.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 if (r != null) Text(Net.display(ctl.base(r)), color = p.muted, fontSize = 13.sp)
             }
             Spacer(Modifier.height(16.dp))
             RouteList(ctl)
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PillButton("Neu verbinden", { ctl.sheet = false; ctl.connect(true) }, Modifier.weight(1f), primary = false)
-                PillButton("Adressen ändern", onEdit, Modifier.weight(1f))
+                PillButton(stringResource(R.string.reconnect), { ctl.sheet = false; ctl.connect(true) }, Modifier.weight(1f), primary = false)
+                PillButton(stringResource(R.string.change_addresses), onEdit, Modifier.weight(1f))
             }
             Spacer(Modifier.height(6.dp))
             TextButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
-                Text("Abmelden", color = p.down, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                Text(stringResource(R.string.sign_out), color = p.down, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             }
         }
     }

@@ -9,6 +9,8 @@ import os
 import random
 import time
 
+from .dockerapi import action_done, cpu_limited, mem_limited
+from .i18n import L, Txt
 from .procs import match_rules
 
 GB = 2**30
@@ -315,7 +317,7 @@ class Demo:
             "unraid": {
                 "name": "Tower", "version": "7.0.1", "array_state": "STARTED", "fs_state": "Started",
                 "num_disabled": 0, "num_invalid": 0, "num_missing": 0,
-                "parity": {"active": True, "paused": False, "action": "check P", "label": "Paritätsprüfung", "pct": round(self.parity_pos * 100, 2),
+                "parity": {"active": True, "paused": False, "action": "check P", "label": L("Paritätsprüfung", "Parity check"), "pct": round(self.parity_pos * 100, 2),
                            "speed_bps": 181_000_000, "eta_s": int((1 - self.parity_pos) * total_kb * 1024 / 181e6), "errors": 0,
                            "last_check_ts": time.time() - 86400 * 34, "last_errors": 0, "last_exit": "0"},
                 "devices": [
@@ -372,74 +374,96 @@ class Demo:
                 "outages": [{"start": time.time() - 86400 * 2.3, "end": time.time() - 86400 * 2.3 + 184, "dur_s": 184}], "outage_since": None}
 
     def security(self) -> dict:
-        f = lambda sev, cat, title, detail, fix: {"id": title, "severity": sev, "category": cat, "title": title, "detail": detail, "fix": fix}  # noqa: E731
+        # Texte als (Deutsch, Englisch); die ID bleibt der deutsche Titel, damit sie nicht von der Sprache abhängt
+        def f(sev, cat, title, detail=("", ""), fix=("", "")):
+            return {"id": title[0], "severity": sev, "category": cat, "title": L(*title), "detail": L(*detail), "fix": L(*fix)}
         findings = [
-            f("crit", "health", "CPU an der Temperaturgrenze (100 °C)", "Die CPU drosselt ihren Takt, um sich zu schützen – Leistung geht verloren.",
-              "Kühler/Wärmeleitpaste prüfen, Power-Limits (PL1/PL2) im BIOS senken, Dauerlast-Verursacher drosseln."),
-            f("crit", "health", "Lese-/Schreibfehler auf disk3", "3 Fehler (ST8000VN004-2M2101_WSD1XYZ)", "SMART-Bericht prüfen, Kabel tauschen; Platte ggf. ersetzen."),
-            f("warn", "security", "WebGUI ohne HTTPS", "Das Root-Passwort wird beim Login unverschlüsselt übertragen.", "Einstellungen → Verwaltungszugriff → SSL/TLS verwenden: Ja."),
-            f("warn", "security", "Port 3306 offen: MySQL/MariaDB", "Lauscht auf allen Netzwerkschnittstellen (Prozess: docker-proxy).",
-              "Port-Mapping entfernen, wenn nur Container darauf zugreifen."),
-            f("warn", "security", "1 öffentliche Freigabe(n)", "Jeder im Netz darf lesen UND schreiben: isos", "Freigaben → isos → SMB-Sicherheit: 'Secure' oder 'Private'."),
-            f("warn", "security", "SSH ist aktiviert (mit Passwort-Login)", "SSH ist ok im LAN. Passwort-Logins sind anfällig für Brute-Force.",
-              "SSH-Schlüssel einrichten und PasswordAuthentication no setzen."),
-            f("warn", "health", "disk3 ist heiß: 56 °C", "Grenzwert 55 °C", "Gehäuselüftung prüfen."),
-            f("warn", "health", "Container in Neustart-Schleife", "old-minecraft (7×)", "Logs des Containers prüfen."),
-            f("warn", "security", "1 Container mit 'Privileged'-Modus", "Diese Container haben vollen Zugriff auf den Host: homeassistant",
-              "Nur dort aktiv lassen, wo nötig."),
-            f("info", "security", "1 Container-Images älter als 1 Jahr", "old-minecraft (900 Tage)", "Docker → 'Nach Updates suchen'."),
-            f("info", "security", "11 offene Ports auf allen Schnittstellen", "Diese Dienste sind von jedem Gerät im LAN erreichbar.",
-              "Im Router prüfen, dass KEINE Portweiterleitungen auf den Server zeigen."),
-            f("info", "security", "Aktive SSH-Sitzung von 192.168.1.23", "", "Wenn du das nicht bist: Verbindung prüfen."),
-            f("ok", "security", "Keine fehlgeschlagenen Logins aus dem Internet", "", ""),
+            f("crit", "health", ("CPU an der Temperaturgrenze (100 °C)", "CPU at its temperature limit (100 °C)"),
+              ("Die CPU drosselt ihren Takt, um sich zu schützen – Leistung geht verloren.",
+               "The CPU is throttling its clock to protect itself – performance is lost."),
+              ("Kühler/Wärmeleitpaste prüfen, Power-Limits (PL1/PL2) im BIOS senken, Dauerlast-Verursacher drosseln.",
+               "Check the cooler/thermal paste, lower the power limits (PL1/PL2) in the BIOS, throttle whatever causes the sustained load.")),
+            f("crit", "health", ("Lese-/Schreibfehler auf disk3", "Read/write errors on disk3"),
+              ("3 Fehler (ST8000VN004-2M2101_WSD1XYZ)", "3 errors (ST8000VN004-2M2101_WSD1XYZ)"),
+              ("SMART-Bericht prüfen, Kabel tauschen; Platte ggf. ersetzen.", "Check the SMART report, swap the cable; replace the disk if needed.")),
+            f("warn", "security", ("WebGUI ohne HTTPS", "WebGUI without HTTPS"),
+              ("Das Root-Passwort wird beim Login unverschlüsselt übertragen.", "The root password is sent unencrypted when you log in."),
+              ("Einstellungen → Verwaltungszugriff → SSL/TLS verwenden: Ja.", "Settings → Management Access → Use SSL/TLS: Yes.")),
+            f("warn", "security", ("Port 3306 offen: MySQL/MariaDB", "Port 3306 open: MySQL/MariaDB"),
+              ("Lauscht auf allen Netzwerkschnittstellen (Prozess: docker-proxy).", "Listening on all network interfaces (process: docker-proxy)."),
+              ("Port-Mapping entfernen, wenn nur Container darauf zugreifen.", "Remove the port mapping if only containers access it.")),
+            f("warn", "security", ("1 öffentliche Freigabe(n)", "1 public share(s)"),
+              ("Jeder im Netz darf lesen UND schreiben: isos", "Anyone on the network can read AND write: isos"),
+              ("Freigaben → isos → SMB-Sicherheit: 'Secure' oder 'Private'.", "Shares → isos → SMB Security: 'Secure' or 'Private'.")),
+            f("warn", "security", ("SSH ist aktiviert (mit Passwort-Login)", "SSH is enabled (with password login)"),
+              ("SSH ist ok im LAN. Passwort-Logins sind anfällig für Brute-Force.", "SSH is fine on the LAN. Password logins are vulnerable to brute force."),
+              ("SSH-Schlüssel einrichten und PasswordAuthentication no setzen.", "Set up SSH keys and set PasswordAuthentication no.")),
+            f("warn", "health", ("disk3 ist heiß: 56 °C", "disk3 is hot: 56 °C"), ("Grenzwert 55 °C", "Limit 55 °C"),
+              ("Gehäuselüftung prüfen.", "Check the case ventilation.")),
+            f("warn", "health", ("Container in Neustart-Schleife", "Container in a restart loop"), ("old-minecraft (7×)", "old-minecraft (7×)"),
+              ("Logs des Containers prüfen.", "Check the container's logs.")),
+            f("warn", "security", ("1 Container mit 'Privileged'-Modus", "1 container in 'Privileged' mode"),
+              ("Diese Container haben vollen Zugriff auf den Host: homeassistant", "These containers have full access to the host: homeassistant"),
+              ("Nur dort aktiv lassen, wo nötig.", "Only keep it enabled where needed.")),
+            f("info", "security", ("1 Container-Images älter als 1 Jahr", "1 container image(s) older than 1 year"),
+              ("old-minecraft (900 Tage)", "old-minecraft (900 days)"), ("Docker → 'Nach Updates suchen'.", "Docker → 'Check for Updates'.")),
+            f("info", "security", ("11 offene Ports auf allen Schnittstellen", "11 open ports on all interfaces"),
+              ("Diese Dienste sind von jedem Gerät im LAN erreichbar.", "These services are reachable from every device on the LAN."),
+              ("Im Router prüfen, dass KEINE Portweiterleitungen auf den Server zeigen.", "Check in the router that NO port forwards point to the server.")),
+            f("info", "security", ("Aktive SSH-Sitzung von 192.168.1.23", "Active SSH session from 192.168.1.23"), ("", ""),
+              ("Wenn du das nicht bist: Verbindung prüfen.", "If that isn't you: check the connection.")),
+            f("ok", "security", ("Keine fehlgeschlagenen Logins aus dem Internet", "No failed logins from the internet")),
         ]
         return {"score": 52, "health_score": 42, "checked_ts": time.time(), "findings": findings}
 
     def logs(self, cid: str) -> str:
-        return "\n".join(f"2026-12-13T10:{i:02d}:00Z [info] Demo-Logzeile {i} für Container {cid[:12]}" for i in range(40))
+        return "\n".join(L(f"2026-12-13T10:{i:02d}:00Z [info] Demo-Logzeile {i} für Container {cid[:12]}",
+                           f"2026-12-13T10:{i:02d}:00Z [info] Demo log line {i} for container {cid[:12]}") for i in range(40))
 
     def container_action(self, cid: str, action: str, cpus, mem=None) -> str:
         name = next((n for n, _, _ in CONTAINERS if self.cid(n) == cid), None)
         if not name:
-            raise RuntimeError("Container unbekannt")
+            raise RuntimeError(L("Container unbekannt", "Unknown container"))
         if action == "stop":
             self.state[name] = "exited"
-            return "gestoppt"
+            return action_done(action)
         if action in ("start", "restart", "unpause"):
             self.state[name] = "running"
-            return {"start": "gestartet", "restart": "neu gestartet", "unpause": "fortgesetzt"}[action]
+            return action_done(action)
         if action == "pause":
             self.state[name] = "paused"
-            return "pausiert"
+            return action_done(action)
         if action == "limit":
             self.limits[name] = float(cpus)
-            return f"auf {cpus} CPU-Kerne begrenzt"
+            return cpu_limited(cpus)
         if action == "unlimit":
             self.limits.pop(name, None)
-            return "CPU-Begrenzung aufgehoben"
+            return L("CPU-Begrenzung aufgehoben", "CPU limit removed")
         if action == "memlimit":
             if int(mem or 0) < 64 * 1024 ** 2:
-                raise RuntimeError("Mindestens 64 MB")
+                raise RuntimeError(L("Mindestens 64 MB", "At least 64 MB"))
             self.mem_limits[name] = int(mem)
-            return f"auf {int(mem) / 1024 ** 3:.1f} GB RAM begrenzt"
+            return mem_limited(f"{int(mem) / 1024 ** 3:.1f} GB")
         if action == "memunlimit":
             self.mem_limits.pop(name, None)
-            return "RAM-Begrenzung aufgehoben"
-        raise RuntimeError("Unbekannte Aktion")
+            return L("RAM-Begrenzung aufgehoben", "RAM limit removed")
+        raise RuntimeError(L("Unbekannte Aktion", "Unknown action"))
 
 
 # ---------------------------------------------------------------- UniFi (Demo)
-_UDEV = [  # Name, Modell, Art, IP, Firmware, Update?, Grund-CPU, RAM
-    ("Dream Machine", "UDM", "gateway", "192.168.1.1", "4.1.13", False, 14, 61),
-    ("Switch Büro", "USW-Lite-8-PoE", "switch", "192.168.1.20", "7.1.26", True, 4, 38),
-    ("Switch Wohnzimmer", "USW-Flex-Mini", "switch", "192.168.1.21", "2.1.6", False, 2, 30),
-    ("AP Wohnzimmer", "U6-Lite", "ap", "192.168.1.30", "6.6.77", False, 9, 52),
-    ("AP Obergeschoss", "U6-Pro", "ap", "192.168.1.31", "6.6.77", False, 11, 49),
-    ("AP Garten", "U6-Mesh", "ap", "192.168.1.32", "6.6.65", True, 0, 0),
+# Gerätenamen als Txt (Deutsch, Englisch), aufgelöst mit str() in demo_unifi(); die Logik nutzt die festen Kürzel
+_UDEV = [  # Kürzel, Name, Modell, Art, IP, Firmware, Update?, Grund-CPU, RAM
+    ("udm", "Dream Machine", "UDM", "gateway", "192.168.1.1", "4.1.13", False, 14, 61),
+    ("sw_office", Txt("Switch Büro", "Switch Office"), "USW-Lite-8-PoE", "switch", "192.168.1.20", "7.1.26", True, 4, 38),
+    ("sw_living", Txt("Switch Wohnzimmer", "Switch Living Room"), "USW-Flex-Mini", "switch", "192.168.1.21", "2.1.6", False, 2, 30),
+    ("ap_living", Txt("AP Wohnzimmer", "AP Living Room"), "U6-Lite", "ap", "192.168.1.30", "6.6.77", False, 9, 52),
+    ("ap_upstairs", Txt("AP Obergeschoss", "AP Upstairs"), "U6-Pro", "ap", "192.168.1.31", "6.6.77", False, 11, 49),
+    ("ap_garden", Txt("AP Garten", "AP Garden"), "U6-Mesh", "ap", "192.168.1.32", "6.6.65", True, 0, 0),
 ]
-_UCL = [("Fernseher Wohnzimmer", "WIRELESS", 4.1e6), ("Server (Tower)", "WIRED", 2.6e6), ("Laptop", "WIRELESS", 1.1e6),
-        ("iPhone", "WIRELESS", 3.2e5), ("Spielkonsole", "WIRED", 2.4e5), ("Pixel 9", "WIRELESS", 1.4e5),
-        ("Drucker", "WIRELESS", 0), ("Home Assistant", "WIRED", 6.0e4), ("Saugroboter", "WIRELESS", 2.0e3), ("Sonos Küche", "WIRELESS", 1.2e4)]
+_UCL = [(Txt("Fernseher Wohnzimmer", "Living Room TV"), "WIRELESS", 4.1e6), ("Server (Tower)", "WIRED", 2.6e6), ("Laptop", "WIRELESS", 1.1e6),
+        ("iPhone", "WIRELESS", 3.2e5), (Txt("Spielkonsole", "Game Console"), "WIRED", 2.4e5), ("Pixel 9", "WIRELESS", 1.4e5),
+        (Txt("Drucker", "Printer"), "WIRELESS", 0), ("Home Assistant", "WIRED", 6.0e4), (Txt("Saugroboter", "Robot Vacuum"), "WIRELESS", 2.0e3),
+        (Txt("Sonos Küche", "Sonos Kitchen"), "WIRELESS", 1.2e4)]
 
 
 def demo_unifi() -> dict:
@@ -449,30 +473,28 @@ def demo_unifi() -> dict:
     garden_down = int(t // 900) % 4 == 3  # alle Stunde 15 Minuten weg – zeigt die Ausfall-Darstellung
     rnd = random.Random(int(t // 30))
     devices, ids = [], {}
-    for i, (name, model, kind, ip, fw, upd, cpu, mem) in enumerate(_UDEV):
-        down = name == "AP Garten" and garden_down
+    per_key = {"ap_living": 11, "ap_upstairs": 9, "ap_garden": 0 if garden_down else 3, "sw_office": 6, "sw_living": 4, "udm": 2}
+    for i, (key, name, model, kind, ip, fw, upd, cpu, mem) in enumerate(_UDEV):
+        down = key == "ap_garden" and garden_down
         did = f"demo-{i}"
-        ids[name] = did
-        devices.append({"id": did, "name": name, "model": model, "kind": kind, "state": "OFFLINE" if down else "ONLINE",
+        ids[key] = did
+        devices.append({"id": did, "name": str(name), "model": model, "kind": kind, "state": "OFFLINE" if down else "ONLINE",
                         "state_txt": "offline" if down else "online", "ip": ip, "mac": f"74:ac:b9:00:00:{i:02x}", "fw": fw, "fw_update": upd,
                         "uptime": None if down else int(86400 * (12 - i) + t % 86400), "cpu": None if down else round(cpu + rnd.uniform(-2, 6) + 8 * evening, 1),
                         "mem": None if down else round(mem + rnd.uniform(-1, 1), 1), "load": None if down else round(0.2 + rnd.random() * 0.6, 2),
                         "tx_bps": None if down else int((0.4 + 8 * evening) * 1e6 * rnd.uniform(0.6, 1.3)),
                         "rx_bps": None if down else int((2 + 60 * evening) * 1e6 * rnd.uniform(0.6, 1.3)),
                         "radios": [] if kind != "ap" or down else [{"ghz": 2.4, "retries": round(rnd.uniform(3, 14), 1)}, {"ghz": 5, "retries": round(rnd.uniform(1, 6), 1)}],
-                        "clients": 0})
-    per = {"AP Wohnzimmer": 11, "AP Obergeschoss": 9, "AP Garten": 0 if garden_down else 3, "Switch Büro": 6, "Switch Wohnzimmer": 4, "Dream Machine": 2}
-    for d in devices:
-        d["clients"] = per.get(d["name"], 0)
+                        "clients": per_key.get(key, 0)})
     gw = devices[0]
     top = []
     for name, typ, base in _UCL:
         rate = int(base * (0.3 + 1.4 * evening) * rnd.uniform(0.5, 1.5))
-        top.append({"name": name, "ip": f"192.168.1.{100 + len(top)}", "type": typ, "rate": rate, "total": int(base * 9000 + len(top) * 3e8),
-                    "ssid": "Zuhause" if typ == "WIRELESS" else None, "signal": rnd.randint(-72, -45) if typ == "WIRELESS" else None,
+        top.append({"name": str(name), "ip": f"192.168.1.{100 + len(top)}", "type": typ, "rate": rate, "total": int(base * 9000 + len(top) * 3e8),
+                    "ssid": L("Zuhause", "Home") if typ == "WIRELESS" else None, "signal": rnd.randint(-72, -45) if typ == "WIRELESS" else None,
                     "satisfaction": rnd.randint(78, 100)})
     top.sort(key=lambda x: (-x["rate"], -x["total"]))
-    total = sum(per.values())
+    total = sum(per_key.values())
     return {"enabled": True, "ok": True, "error": None, "ts": t, "version": "9.4.19", "site": "Default", "classic": True, "console": "https://192.168.1.1/proxy/network",
             "devices": devices,
             "wan": {"rx_bps": gw["rx_bps"], "tx_bps": gw["tx_bps"], "isp": "Demo-Provider", "latency_ms": rnd.randint(7, 14),

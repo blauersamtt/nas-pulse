@@ -2,6 +2,8 @@
 // Copyright (C) 2026 zerokool
 package ch.naspulse.app
 
+import android.content.Context
+import androidx.annotation.StringRes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -15,7 +17,8 @@ import java.net.URI
 import java.net.URL
 import java.net.UnknownHostException
 
-class NetError(msg: String) : IOException(msg)
+/** Fehler mit Text als String-Ressource (Sprache wird erst bei der Anzeige über friendly() aufgelöst). */
+class NetError(@StringRes val res: Int, vararg val args: Any) : IOException("NetError res=$res ${args.joinToString()}")
 
 /** Antwort von /api/discover: Wer ist der Server, und unter welchen Adressen ist er sonst erreichbar? */
 data class ServerInfo(
@@ -27,9 +30,9 @@ data class ServerInfo(
     val outdated: Boolean,
 )
 
-enum class Route(val label: String, val long: String) {
-    LOCAL("Lokal", "Zuhause im WLAN"),
-    TAILSCALE("Tailscale", "Unterwegs über Tailscale"),
+enum class Route(@StringRes val label: Int, @StringRes val long: Int) {
+    LOCAL(R.string.route_local_label, R.string.route_local_long),
+    TAILSCALE(R.string.route_ts_label, R.string.route_ts_long),
 }
 
 object Net {
@@ -93,7 +96,7 @@ object Net {
             when (c.responseCode) {
                 200 -> {
                     val j = JSONObject(c.inputStream.bufferedReader().readText())
-                    if (j.optString("app") != "nas-pulse") throw NetError("Unter dieser Adresse läuft kein NAS Pulse")
+                    if (j.optString("app") != "nas-pulse") throw NetError(R.string.err_not_nas_pulse)
                     val a = j.optJSONObject("addresses")
                     fun list(k: String): List<String> {
                         val arr = a?.optJSONArray(k) ?: return emptyList()
@@ -103,10 +106,10 @@ object Net {
                 }
                 404 -> {
                     // Ältere NAS-Pulse-Version ohne /api/discover: Verbindung geht, Auto-Ausfüllen nicht
-                    if (!healthSync(base, timeoutMs)) throw NetError("Unter dieser Adresse läuft kein NAS Pulse")
+                    if (!healthSync(base, timeoutMs)) throw NetError(R.string.err_not_nas_pulse)
                     ServerInfo("NAS", portOf(base), emptyList(), emptyList(), false, true)
                 }
-                else -> throw NetError("Unerwartete Antwort (${c.responseCode}) – ist das NAS Pulse?")
+                else -> throw NetError(R.string.err_unexpected_response, c.responseCode)
             }
         } finally {
             c.disconnect()
@@ -123,27 +126,26 @@ object Net {
             c.outputStream.use { it.write(JSONObject().put("password", password).toString().toByteArray()) }
             when (c.responseCode) {
                 200 -> Unit
-                401 -> throw NetError("Falsches Passwort")
-                429 -> throw NetError("Zu viele Fehlversuche – bitte 10 Minuten warten")
-                else -> throw NetError("Anmeldung fehlgeschlagen (${c.responseCode})")
+                401 -> throw NetError(R.string.err_wrong_password)
+                429 -> throw NetError(R.string.err_too_many_attempts)
+                else -> throw NetError(R.string.err_signin_failed, c.responseCode)
             }
             c.headerFields.entries
                 .filter { it.key?.equals("Set-Cookie", true) == true }
                 .flatMap { it.value }
                 .firstNotNullOfOrNull { Regex("np_session=([^;]+)").find(it)?.groupValues?.get(1) }
-                ?: throw NetError("Der Server hat keine Anmeldung geliefert")
+                ?: throw NetError(R.string.err_no_session)
         } finally {
             c.disconnect()
         }
     }
 
-    fun friendly(e: Throwable, tailscale: Boolean = false): String = when (e) {
-        is NetError -> e.message ?: "Fehler"
+    fun friendly(ctx: Context, e: Throwable, tailscale: Boolean = false): String = when (e) {
+        is NetError -> ctx.getString(e.res, *e.args)
         is SocketTimeoutException, is ConnectException, is NoRouteToHostException ->
-            if (tailscale) "Nicht erreichbar – ist Tailscale auf dem Handy verbunden?"
-            else "Nicht erreichbar – ist das Handy im selben WLAN?"
-        is UnknownHostException -> "Name nicht gefunden – trag lieber die IP-Adresse ein"
-        is MalformedURLException, is IllegalArgumentException -> "Ungültige Adresse"
+            ctx.getString(if (tailscale) R.string.err_unreachable_tailscale else R.string.err_unreachable_wifi)
+        is UnknownHostException -> ctx.getString(R.string.err_unknown_host)
+        is MalformedURLException, is IllegalArgumentException -> ctx.getString(R.string.err_invalid_address)
         else -> e.message ?: e.javaClass.simpleName
     }
 

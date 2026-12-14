@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import S
+from .i18n import L
 
 log = logging.getLogger("nas-pulse.remotes")
 
@@ -43,9 +44,10 @@ def clean_url(url: str) -> str:
         url = "http://" + url
     p = urlsplit(url)
     if p.scheme not in ("http", "https") or not p.hostname:
-        raise ValueError("Adresse wie http://100.101.102.103:8765 oder http://offsite-nas:8765")
+        raise ValueError(L("Adresse wie http://100.101.102.103:8765 oder http://offsite-nas:8765",
+                           "Address like http://100.101.102.103:8765 or http://offsite-nas:8765"))
     if p.path not in ("", "/") or p.query or p.fragment or p.username:
-        raise ValueError("Nur Adresse und Port angeben, ohne Pfad")
+        raise ValueError(L("Nur Adresse und Port angeben, ohne Pfad", "Only enter address and port, without a path"))
     return f"{p.scheme}://{p.netloc}"
 
 
@@ -55,9 +57,10 @@ def parse_code(code: str) -> dict:
     try:
         d = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
     except (ValueError, TypeError):
-        raise ValueError("Der Verbindungscode ist unvollständig – bitte ganz kopieren")
+        raise ValueError(L("Der Verbindungscode ist unvollständig – bitte ganz kopieren",
+                           "The connection code is incomplete – please copy all of it"))
     if not isinstance(d, dict) or not str(d.get("k", "")).startswith("npk_"):
-        raise ValueError("Das ist kein Verbindungscode von NAS Pulse")
+        raise ValueError(L("Das ist kein Verbindungscode von NAS Pulse", "This is not a NAS Pulse connection code"))
     return {"url": str(d.get("u") or ""), "key": str(d["k"]), "name": str(d.get("n") or "")}
 
 
@@ -127,13 +130,14 @@ class Remotes:
             r = await self.client.get(f"{url}/api/me", headers={"Authorization": f"Bearer {key}"}, timeout=10)
             d = r.json()
         except (httpx.HTTPError, ValueError) as e:
-            return {"ok": False, "auth": None, "error": f"nicht erreichbar ({type(e).__name__})"}
+            return {"ok": False, "auth": None, "error": L(f"nicht erreichbar ({type(e).__name__})", f"unreachable ({type(e).__name__})")}
         ms = round((time.time() - t0) * 1000)
         if not isinstance(d, dict) or "version" not in d:
-            return {"ok": False, "auth": None, "error": "das ist kein NAS Pulse"}
+            return {"ok": False, "auth": None, "error": L("das ist kein NAS Pulse", "this is not NAS Pulse")}
         if not d.get("auth"):
             return {"ok": False, "auth": False, "version": d.get("version"), "latency_ms": ms,
-                    "error": "Zugangsschlüssel stimmt nicht" if "link" in d else "dieses NAS Pulse ist zu alt (ab 1.6.0 nötig)"}
+                    "error": L("Zugangsschlüssel stimmt nicht", "access key is wrong") if "link" in d
+                    else L("dieses NAS Pulse ist zu alt (ab 1.6.0 nötig)", "this NAS Pulse is too old (1.6.0 or later required)")}
         return {"ok": True, "auth": True, "version": d.get("version"), "name": d.get("name"), "latency_ms": ms, "error": None}
 
     async def add(self, name: str, url: str, key: str, rid: str | None = None) -> dict:
@@ -147,14 +151,15 @@ class Remotes:
             raise KeyError(rid)
         key = (key or "").strip() or (old or {}).get("key", "")
         if not key:
-            raise ValueError("Zugangsschlüssel fehlt – steht beim anderen NAS Pulse unter Einstellungen → Server")
+            raise ValueError(L("Zugangsschlüssel fehlt – steht beim anderen NAS Pulse unter Einstellungen → Server",
+                               "Access key missing – find it on the other NAS Pulse under Settings → Servers"))
         if not old and len(self.items) >= MAX:
-            raise ValueError(f"Höchstens {MAX} Server")
+            raise ValueError(L(f"Höchstens {MAX} Server", f"At most {MAX} servers"))
         if any(x["url"] == url and x["id"] != rid for x in self.items):
-            raise ValueError("Diesen Server gibt es schon")
+            raise ValueError(L("Diesen Server gibt es schon", "This server already exists"))
         st = await self.probe(url, key)
         if not st["ok"]:
-            raise ValueError(f"Verbindung klappt nicht: {st['error']}")
+            raise ValueError(L(f"Verbindung klappt nicht: {st['error']}", f"Connection failed: {st['error']}"))
         it = old or {"id": secrets.token_hex(3)}
         it.update(name=name or st.get("name") or urlsplit(url).hostname, url=url, key=key)
         if not old:
@@ -186,10 +191,10 @@ class Remotes:
         st["checked"] = now
         if not st["ok"] and not st["warned"] and now - st["since"] >= OFFLINE_AFTER:
             st["warned"] = True
-            self._emit("warn", f"Server „{it['name']}“ antwortet nicht: {st['error']}")
+            self._emit("warn", L(f"Server „{it['name']}“ antwortet nicht: {st['error']}", f"Server “{it['name']}” is not responding: {st['error']}"))
         elif st["ok"] and st["warned"]:
             st["warned"] = False
-            self._emit("info", f"Server „{it['name']}“ ist wieder erreichbar")
+            self._emit("info", L(f"Server „{it['name']}“ ist wieder erreichbar", f"Server “{it['name']}” is reachable again"))
         self.state[it["id"]] = st
 
     async def loop(self) -> None:

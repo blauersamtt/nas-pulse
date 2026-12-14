@@ -19,11 +19,14 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import S
+from .i18n import L, Txt
 
 log = logging.getLogger("naspulse")
-STATE_TXT = {"ONLINE": "online", "OFFLINE": "offline", "PENDING_ADOPTION": "wartet auf Übernahme", "UPDATING": "wird aktualisiert",
-             "GETTING_READY": "startet", "ADOPTING": "wird übernommen", "DELETING": "wird entfernt",
-             "CONNECTION_INTERRUPTED": "Verbindung unterbrochen", "ISOLATED": "isoliert", "U5G_INCORRECT_TOPOLOGY": "falsche Topologie"}
+STATE_TXT = {"ONLINE": "online", "OFFLINE": "offline", "PENDING_ADOPTION": Txt("wartet auf Übernahme", "pending adoption"),
+             "UPDATING": Txt("wird aktualisiert", "updating"), "GETTING_READY": Txt("startet", "getting ready"),
+             "ADOPTING": Txt("wird übernommen", "adopting"), "DELETING": Txt("wird entfernt", "being removed"),
+             "CONNECTION_INTERRUPTED": Txt("Verbindung unterbrochen", "connection interrupted"), "ISOLATED": Txt("isoliert", "isolated"),
+             "U5G_INCORRECT_TOPOLOGY": Txt("falsche Topologie", "incorrect topology")}
 DOWN = ("OFFLINE", "CONNECTION_INTERRUPTED", "ISOLATED")
 
 
@@ -55,17 +58,19 @@ def describe_error(e: Exception) -> str:
     if isinstance(e, httpx.ConnectError):
         s = str(e).upper()
         if "CERTIFICATE" in s or "SSL" in s:
-            return "Zertifikat abgelehnt – „Zertifikat prüfen“ ausschalten (die UDM nutzt ein selbst ausgestelltes)"
-        return "Keine Verbindung – Adresse prüfen (z. B. https://192.168.1.1)"
+            return L("Zertifikat abgelehnt – „Zertifikat prüfen“ ausschalten (die UDM nutzt ein selbst ausgestelltes)",
+                     "Certificate rejected – turn off “Verify certificate” (the UDM uses a self-signed one)")
+        return L("Keine Verbindung – Adresse prüfen (z. B. https://192.168.1.1)", "No connection – check the address (e.g. https://192.168.1.1)")
     if isinstance(e, httpx.TimeoutException):
-        return "Zeitüberschreitung – die UDM antwortet nicht"
+        return L("Zeitüberschreitung – die UDM antwortet nicht", "Timed out – the UDM is not responding")
     if isinstance(e, httpx.HTTPStatusError):
         code = e.response.status_code
         if code == 404:
-            return "Schnittstelle nicht gefunden (404) – UniFi Network ab Version 9 nötig"
-        return f"Die UDM meldet HTTP {code}"
+            return L("Schnittstelle nicht gefunden (404) – UniFi Network ab Version 9 nötig",
+                     "API not found (404) – UniFi Network 9 or later required")
+        return L(f"Die UDM meldet HTTP {code}", f"The UDM returned HTTP {code}")
     if isinstance(e, (ValueError, KeyError)):
-        return "Unerwartete Antwort – ist das wirklich eine UniFi-Konsole?"
+        return L("Unerwartete Antwort – ist das wirklich eine UniFi-Konsole?", "Unexpected response – is this really a UniFi console?")
     return f"{type(e).__name__}: {e}"[:200]
 
 
@@ -89,7 +94,8 @@ class UniFi:
     async def _get(c: httpx.AsyncClient, path: str, **params):
         r = await c.get(path, params=params or None)
         if r.status_code in (401, 403):
-            raise PermissionError("API-Key abgelehnt – Schlüssel prüfen (UniFi → Einstellungen → Control Plane → Integrations)")
+            raise PermissionError(L("API-Key abgelehnt – Schlüssel prüfen (UniFi → Einstellungen → Control Plane → Integrations)",
+                                    "API key rejected – check the key (UniFi → Settings → Control Plane → Integrations)"))
         r.raise_for_status()
         return r.json()
 
@@ -110,7 +116,7 @@ class UniFi:
             info = await self._get(c, "/integration/v1/info")
             sites = (await self._get(c, "/integration/v1/sites", limit=200)).get("data") or []
             if not sites:
-                raise RuntimeError("Keine Site gefunden")
+                raise RuntimeError(L("Keine Site gefunden", "No site found"))
             want = (site_name or "").strip().lower()
             site = next((s for s in sites if want and want in (str(s.get("name", "")).lower(), str(s.get("internalReference", "")).lower())), sites[0])
             sid = site["id"]
@@ -144,7 +150,7 @@ class UniFi:
             up = s.get("uplink") or {}
             devices.append({
                 "id": d.get("id"), "name": d.get("name") or d.get("model") or "?", "model": d.get("model"), "kind": _kind(d.get("features")),
-                "state": d.get("state"), "state_txt": STATE_TXT.get(d.get("state"), str(d.get("state") or "").lower()),
+                "state": d.get("state"), "state_txt": str(STATE_TXT.get(d.get("state"), str(d.get("state") or "").lower())),
                 "ip": d.get("ipAddress"), "mac": d.get("macAddress"), "fw": d.get("firmwareVersion"), "fw_update": bool(d.get("firmwareUpdatable")),
                 "uptime": s.get("uptimeSec"), "cpu": s.get("cpuUtilizationPct"), "mem": s.get("memoryUtilizationPct"),
                 "load": s.get("loadAverage1Min"), "tx_bps": up.get("txRateBps"), "rx_bps": up.get("rxRateBps"),
@@ -214,11 +220,11 @@ class UniFi:
             keep = {k: v for k, v in self.state.items() if k in ("devices", "clients", "wan", "version", "site", "summary", "console")}
             self.state = {**keep, "enabled": True, "ok": False, "error": msg, "ts": time.time()}
             if self._was_ok:
-                self._event("warn", f"UniFi nicht erreichbar: {msg}")
+                self._event("warn", L(f"UniFi nicht erreichbar: {msg}", f"UniFi unreachable: {msg}"))
             self._was_ok = False
             return
         if self._was_ok is False and self._known:
-            self._event("info", "UniFi wieder erreichbar")
+            self._event("info", L("UniFi wieder erreichbar", "UniFi reachable again"))
         self._was_ok = True
         self.changes(st["devices"])
         st["console"] = base_url(S.unifi_url)
@@ -235,12 +241,14 @@ class UniFi:
             if first or prev is None or prev == d["state"]:
                 continue
             if prev == "ONLINE" and d["state"] in DOWN:
-                self._event("crit" if d["kind"] in ("gateway", "switch") else "warn", f"UniFi: {d['name']} ist {d['state_txt']}")
+                self._event("crit" if d["kind"] in ("gateway", "switch") else "warn",
+                            L(f"UniFi: {d['name']} ist {d['state_txt']}", f"UniFi: {d['name']} is {d['state_txt']}"))
             elif d["state"] == "ONLINE" and prev in DOWN:
-                self._event("info", f"UniFi: {d['name']} ist wieder online")
+                self._event("info", L(f"UniFi: {d['name']} ist wieder online", f"UniFi: {d['name']} is back online"))
         if not first:
             for gone in set(self._known) - seen:
-                self._event("info", f"UniFi: {self._names.get(gone, gone)} wurde entfernt")
+                gname = self._names.get(gone, gone)
+                self._event("info", L(f"UniFi: {gname} wurde entfernt", f"UniFi: {gname} was removed"))
                 self._known.pop(gone, None)
 
     async def loop(self) -> None:

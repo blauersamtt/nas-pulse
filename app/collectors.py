@@ -18,6 +18,7 @@ import httpx
 import psutil
 
 from .config import S
+from .i18n import L
 from .util import Rate, parse_ini, parse_ranges, read, read_int, to_float
 
 log = logging.getLogger("naspulse")
@@ -476,9 +477,9 @@ def collect_unraid() -> dict | None:
         "active": total > 0 and pos > 0,
         "paused": total > 0 and pos > 0 and dt == 0,
         "action": action,
-        "label": ("Paritätsprüfung" if action.startswith("check") else
-                  "Rebuild / Parität wird aufgebaut" if action.startswith("recon") else
-                  "Platte wird genullt (Clear)" if action.startswith("clear") else action or None),
+        "label": (L("Paritätsprüfung", "Parity check") if action.startswith("check") else
+                  L("Rebuild / Parität wird aufgebaut", "Rebuild / building parity") if action.startswith("recon") else
+                  L("Platte wird genullt (Clear)", "Clearing disk (zeroing)") if action.startswith("clear") else action or None),
         "pct": round(pos / total * 100, 2) if total else None,
         "speed_bps": round(db / dt * 1024) if dt and db else None,
         "eta_s": round(dt * (total - pos) / db) if db and total else None,
@@ -589,13 +590,14 @@ class InternetMonitor:
         if online is False and self._outage_start is None:
             self._outage_start = now
             if self.on_event:
-                self.on_event("crit", "internet", "Internetverbindung unterbrochen" + ("" if gw_ms else " (auch Router nicht erreichbar)"))
+                self.on_event("crit", "internet", L("Internetverbindung unterbrochen", "Internet down")
+                              + ("" if gw_ms else L(" (auch Router nicht erreichbar)", " (router not reachable either)")))
         elif online and self._outage_start is not None:
             dur = now - self._outage_start
             self.state["outages"].insert(0, {"start": self._outage_start, "end": now, "dur_s": round(dur)})
             del self.state["outages"][20:]
             if self.on_event:
-                self.on_event("info", "internet", f"Internet wieder da nach {round(dur)} s")
+                self.on_event("info", "internet", L(f"Internet wieder da nach {round(dur)} s", f"Internet back after {round(dur)} s"))
             self._outage_start = None
         if online and S.public_ip_url and now - self._pubip_ts > 1800:
             self._pubip_ts = now
@@ -617,7 +619,7 @@ class InternetMonitor:
 
     async def speedtest(self) -> dict:
         if self.speedtest_running:
-            return {"error": "läuft bereits"}
+            return {"error": L("läuft bereits", "already running")}
         self.speedtest_running = True
         self.state["speedtest"] = {**(self.state.get("speedtest") or {}), "running": True}
         base = S.speedtest_url.rstrip("/")

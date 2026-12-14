@@ -3,7 +3,7 @@
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="NAS Pulse" \
-      org.opencontainers.image.description="Monitoring für Unraid und Linux-Server mit Docker: CPU, RAM, Strom, Temperaturen, Netzwerk, Internet, Docker, Sicherheit" \
+      org.opencontainers.image.description="Monitoring for Unraid and Linux servers with Docker: CPU, RAM, power, temperatures, network, internet, Docker, security" \
       org.opencontainers.image.authors="zerokool" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/blauersamtt/nas-pulse" \
@@ -22,7 +22,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 # Lizenz und Bauanleitung mitliefern: /source gibt genau diesen Stand weiter (AGPL-3.0 §13)
-COPY LICENSE README.md Dockerfile ./
+COPY LICENSE README.md README.de.md Dockerfile ./
 COPY unraid ./unraid
 
 VOLUME ["/config"]

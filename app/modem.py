@@ -20,6 +20,7 @@ import time
 import httpx
 
 from .config import S
+from .i18n import L
 
 log = logging.getLogger("naspulse")
 OPT = "Device/Optical/Interfaces/Interface[@uid='1']/"
@@ -83,7 +84,8 @@ class SagemcomGuest:
                                 "time-format": "ISO_8601"}}}])
         act = (reply.get("actions") or [{}])[0]
         if not act.get("callbacks"):
-            raise PermissionError("Gast-Zugang abgelehnt: " + str((act.get("error") or reply.get("error") or {}).get("description")))
+            raise PermissionError(L("Gast-Zugang abgelehnt: ", "Guest access rejected: ")
+                                  + str((act.get("error") or reply.get("error") or {}).get("description")))
         p = act["callbacks"][0]["parameters"]
         self.sid, self.nonce = p["id"], p["nonce"]
         keys = list(xpaths)
@@ -121,7 +123,8 @@ async def fetch_modem(url: str) -> dict:
     async with httpx.AsyncClient(timeout=8, verify=False, follow_redirects=False) as c:
         v = await SagemcomGuest(base).read(c, XPATHS)
     if not v:
-        raise RuntimeError("Das Modem lieferte keine Werte – ist es eine Sagemcom-Box?")
+        raise RuntimeError(L("Das Modem lieferte keine Werte – ist es eine Sagemcom-Box?",
+                             "The modem returned no values – is it a Sagemcom box?"))
     rx = _num(v.get("rx"))
     return {"enabled": True, "ok": True, "error": None, "ts": time.time(), "kind": "sagemcom", "url": base,
             "rx_dbm": rx, "tx_dbm": _num(v.get("tx")), "temp_c": _num(v.get("temp")), "rx_q": rx_quality(rx),
@@ -132,13 +135,16 @@ def describe_error(e: Exception) -> str:
     if isinstance(e, PermissionError):
         return str(e)
     if isinstance(e, httpx.ConnectError):
-        return "Keine Verbindung – Adresse prüfen (z. B. http://192.168.1.1)"
+        return L("Keine Verbindung – Adresse prüfen (z. B. http://192.168.1.1)", "No connection – check the address (e.g. http://192.168.1.1)")
     if isinstance(e, httpx.TimeoutException):
-        return "Zeitüberschreitung – das Modem antwortet nicht"
+        return L("Zeitüberschreitung – das Modem antwortet nicht", "Timed out – the modem is not responding")
     if isinstance(e, httpx.HTTPStatusError):
-        return f"Das Modem meldet HTTP {e.response.status_code} – ist es eine Sagemcom-Box (z. B. Fiber Box)?"
+        code = e.response.status_code
+        return L(f"Das Modem meldet HTTP {code} – ist es eine Sagemcom-Box (z. B. Fiber Box)?",
+                 f"The modem returned HTTP {code} – is it a Sagemcom box (e.g. Fiber Box)?")
     if isinstance(e, (ValueError, KeyError)):
-        return "Unerwartete Antwort – ist es eine Sagemcom-Box (z. B. Fiber Box)?"
+        return L("Unerwartete Antwort – ist es eine Sagemcom-Box (z. B. Fiber Box)?",
+                 "Unexpected response – is it a Sagemcom box (e.g. Fiber Box)?")
     return f"{type(e).__name__}: {e}"[:200]
 
 
@@ -169,11 +175,11 @@ class Modem:
             keep = {k: v for k, v in self.state.items() if k in ("fw", "wan_ip", "ipv6_prefix", "olt", "url")}
             self.state = {**keep, "enabled": True, "ok": False, "error": msg, "ts": time.time()}
             if self._was_ok:
-                self._event("warn", f"Modem nicht erreichbar: {msg}")
+                self._event("warn", L(f"Modem nicht erreichbar: {msg}", f"Modem unreachable: {msg}"))
             self._was_ok = False
             return
         if self._was_ok is False and self._rx_lvl is not None:
-            self._event("info", "Modem wieder erreichbar")
+            self._event("info", L("Modem wieder erreichbar", "Modem reachable again"))
         self._was_ok = True
         self.check(st)
         self.state = st
@@ -183,21 +189,24 @@ class Modem:
         q = st.get("rx_q")
         if q and not first and q != self._rx_lvl:
             if q == "ok":
-                self._event("info", f"Glasfaser-Signal wieder gut ({st['rx_dbm']:.1f} dBm)")
+                self._event("info", L(f"Glasfaser-Signal wieder gut ({st['rx_dbm']:.1f} dBm)", f"Fiber signal good again ({st['rx_dbm']:.1f} dBm)"))
             else:
                 self._event("crit" if q == "crit" else "warn",
-                            f"Glasfaser-Signal {'kritisch' if q == 'crit' else 'schwach'}: {st['rx_dbm']:.1f} dBm (gut: −8 bis −25 dBm)")
+                            L(f"Glasfaser-Signal {'kritisch' if q == 'crit' else 'schwach'}: {st['rx_dbm']:.1f} dBm (gut: −8 bis −25 dBm)",
+                              f"Fiber signal {'critical' if q == 'crit' else 'weak'}: {st['rx_dbm']:.1f} dBm (good: −8 to −25 dBm)"))
         elif q and q != "ok" and first:
-            self._event("warn", f"Glasfaser-Signal ausserhalb des guten Bereichs: {st['rx_dbm']:.1f} dBm")
+            self._event("warn", L(f"Glasfaser-Signal ausserhalb des guten Bereichs: {st['rx_dbm']:.1f} dBm",
+                                  f"Fiber signal outside the good range: {st['rx_dbm']:.1f} dBm"))
         if q:
             self._rx_lvl = q
         hot = (st.get("temp_c") or 0) >= TEMP_WARN
         if hot and not self._hot:
-            self._event("warn", f"Glasfaser-Modul im Modem ist heiss: {st['temp_c']:.0f} °C")
+            self._event("warn", L(f"Glasfaser-Modul im Modem ist heiss: {st['temp_c']:.0f} °C",
+                                  f"Fiber module in the modem is hot: {st['temp_c']:.0f} °C"))
         self._hot = hot
         ip = st.get("wan_ip")
         if ip and self._ip and ip != self._ip:
-            self._event("info", "Öffentliche IPv4-Adresse hat gewechselt")
+            self._event("info", L("Öffentliche IPv4-Adresse hat gewechselt", "Public IPv4 address changed"))
         if ip:
             self._ip = ip
 

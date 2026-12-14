@@ -22,19 +22,29 @@ from datetime import datetime
 import httpx
 
 from .config import S
+from .i18n import L, Txt, tr
 
 log = logging.getLogger("naspulse")
 
 CUBE = "https://energy.ld.admin.ch/elcom/electricityprice"
+# Die Oberfläche zeigt im Auswahlfeld nur den Teil vor dem „–“: der Gedankenstrich muss in beiden Sprachen bleiben.
 CATEGORIES = {
-    "H1": "1 600 kWh/Jahr – 2-Zimmer-Wohnung, Elektroherd",
-    "H2": "2 500 kWh/Jahr – 4-Zimmer-Wohnung, Elektroherd",
-    "H3": "4 500 kWh/Jahr – 4-Zimmer-Wohnung, Elektroherd und Elektroboiler",
-    "H4": "4 500 kWh/Jahr – 5-Zimmer-Wohnung, Elektroherd und Tumbler (Referenz der ElCom)",
-    "H5": "7 500 kWh/Jahr – 5-Zimmer-Einfamilienhaus, Elektroherd, Boiler, Tumbler",
-    "H6": "25 000 kWh/Jahr – Einfamilienhaus mit elektrischer Widerstandsheizung",
-    "H7": "13 000 kWh/Jahr – Einfamilienhaus mit Wärmepumpe",
-    "H8": "7 500 kWh/Jahr – grosse, hoch elektrifizierte Eigentumswohnung",
+    "H1": Txt("1 600 kWh/Jahr – 2-Zimmer-Wohnung, Elektroherd",
+              "1,600 kWh/year – 2-room apartment, electric stove"),
+    "H2": Txt("2 500 kWh/Jahr – 4-Zimmer-Wohnung, Elektroherd",
+              "2,500 kWh/year – 4-room apartment, electric stove"),
+    "H3": Txt("4 500 kWh/Jahr – 4-Zimmer-Wohnung, Elektroherd und Elektroboiler",
+              "4,500 kWh/year – 4-room apartment, electric stove and electric water heater"),
+    "H4": Txt("4 500 kWh/Jahr – 5-Zimmer-Wohnung, Elektroherd und Tumbler (Referenz der ElCom)",
+              "4,500 kWh/year – 5-room apartment, electric stove and tumble dryer (ElCom reference)"),
+    "H5": Txt("7 500 kWh/Jahr – 5-Zimmer-Einfamilienhaus, Elektroherd, Boiler, Tumbler",
+              "7,500 kWh/year – 5-room single-family house, electric stove, water heater, tumble dryer"),
+    "H6": Txt("25 000 kWh/Jahr – Einfamilienhaus mit elektrischer Widerstandsheizung",
+              "25,000 kWh/year – single-family house with electric resistance heating"),
+    "H7": Txt("13 000 kWh/Jahr – Einfamilienhaus mit Wärmepumpe",
+              "13,000 kWh/year – single-family house with heat pump"),
+    "H8": Txt("7 500 kWh/Jahr – grosse, hoch elektrifizierte Eigentumswohnung",
+              "7,500 kWh/year – large, highly electrified condominium"),
 }
 _Q_MUNIS = """PREFIX schema: <http://schema.org/>
 SELECT ?id ?name ?canton (GROUP_CONCAT(DISTINCT ?postalCode; separator=" ") AS ?postalCodes) WHERE {
@@ -47,7 +57,7 @@ SELECT ?id ?name ?canton (GROUP_CONCAT(DISTINCT ?postalCode; separator=" ") AS ?
 def _q_tariff(muni: int, category: str, year: int) -> str:
     # Nur geprüfte Ganzzahlen und Kategorie-Codes landen in der Abfrage.
     if not (0 < muni < 100000) or not re.fullmatch(r"[HC]\d", category) or not (2000 < year < 2100):
-        raise ValueError("ungültige Parameter")
+        raise ValueError(L("ungültige Parameter", "invalid parameters"))
     return f"""PREFIX cube: <https://cube.link/>
 PREFIX d: <{CUBE}/dimension/>
 PREFIX schema: <http://schema.org/>
@@ -103,7 +113,7 @@ class Tariff:
                     return [{k: v["value"] for k, v in b.items()} for b in r.json()["results"]["bindings"]]
             except (httpx.HTTPError, ValueError, KeyError) as e:
                 last = e
-        raise RuntimeError(f"ElCom-Daten nicht erreichbar ({last})")
+        raise RuntimeError(L(f"ElCom-Daten nicht erreichbar ({last})", f"ElCom data unreachable ({last})"))
 
     # ------------------------------------------------------------ Gemeinden
     async def _load_munis(self) -> None:
@@ -151,7 +161,7 @@ class Tariff:
             return
         hits = await self.search(want)
         if not hits:
-            self.error = f"Gemeinde „{want}“ (NP_GEMEINDE) nicht gefunden"
+            self.error = L(f"Gemeinde „{want}“ (NP_GEMEINDE) nicht gefunden", f"Municipality “{want}” (NP_GEMEINDE) not found")
             return
         h = hits[0]
         self.cfg = {"source": "env", "env": want, "municipality": {k: h[k] for k in ("id", "name", "canton")},
@@ -170,7 +180,8 @@ class Tariff:
                                     **{k: float(r[k]) for k in ("total", "energy", "gridusage", "charge", "aidfee") if r.get(k)}}
                                    for r in rows), key=lambda r: (r["year"], r["operator_name"]))
         self.cfg["fetched"] = time.time()
-        self.error = None if self.cfg["rows"] else f"Keine ElCom-Tarife für {m['name']} ab {year} gefunden"
+        self.error = None if self.cfg["rows"] else L(f"Keine ElCom-Tarife für {m['name']} ab {year} gefunden",
+                                                     f"No ElCom tariffs found for {m['name']} from {year} on")
         self._save()
 
     async def set(self, muni_id: int | None, category: str = "H4", operator: str | None = None) -> dict:
@@ -180,7 +191,7 @@ class Tariff:
             self._save()
             return self.state()
         if category not in CATEGORIES:
-            raise ValueError("Unbekannte Kategorie")
+            raise ValueError(L("Unbekannte Kategorie", "Unknown category"))
         m = self.cfg.get("municipality")
         if m and int(m["id"]) == int(muni_id) and self.cfg.get("category") == category and self.cfg.get("rows"):
             self.cfg.update(source="ui", operator=operator)  # nur Netzbetreiber gewechselt
@@ -189,7 +200,7 @@ class Tariff:
         await self._load_munis()
         hit = next((x for x in self.munis if x[0] == int(muni_id)), None)
         if not hit:
-            raise ValueError("Gemeinde nicht gefunden")
+            raise ValueError(L("Gemeinde nicht gefunden", "Municipality not found"))
         self.cfg = {"source": "ui", "municipality": {"id": hit[0], "name": hit[1], "canton": hit[2]},
                     "category": category, "operator": operator, "rows": [], "fetched": 0}
         await self.fetch()
@@ -205,10 +216,11 @@ class Tariff:
                     await self.fetch()
                     st = self.state()
                     if st["active"]:
-                        log.info("Strompreis %s: %.2f Rp./kWh inkl. MWST", st["municipality"]["name"], st["rp_incl"])
+                        log.info(L("Strompreis %s: %.2f Rp./kWh inkl. MWST", "Power price %s: %.2f Rp./kWh incl. VAT"),
+                                 st["municipality"]["name"], st["rp_incl"])
             except Exception as e:  # Netz weg o. ä.: alten Wert behalten, in einer Stunde erneut
                 self.error = str(e)
-                log.warning("Strompreis: %s", e)
+                log.warning(L("Strompreis: %s", "Power price: %s"), e)
             self.wake.clear()
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=3600)
@@ -248,7 +260,7 @@ class Tariff:
         return {
             "active": cur is not None, "price_kwh": self.price(), "currency": self.currency, "manual_price": S.price_kwh,
             "municipality": self.cfg.get("municipality"), "category": self.cfg.get("category", "H4"),
-            "categories": CATEGORIES, "source": self.cfg.get("source"), "fetched": self.cfg.get("fetched"),
+            "categories": tr(CATEGORIES), "source": self.cfg.get("source"), "fetched": self.cfg.get("fetched"),
             "vat": S.vat, "year": year, "current": cur, "next": nxt, "rp_incl": incl(cur), "next_rp_incl": incl(nxt),
             "operators": [{"id": k, "name": v} for k, v in ops.items()], "operator": (cur or {}).get("operator"),
             "error": self.error, "env": S.gemeinde or None,
