@@ -4,6 +4,8 @@
 
 *Made with ♥ by zerokool · AGPL-3.0 · Monitoring dashboard for Unraid (UI in German).*
 
+**Projektseite mit Anleitung:** [zerokool.ch/projekte/nas-pulse](https://zerokool.ch/projekte/nas-pulse/)
+
 
 Monitoring-Container für Unraid. Eine Weboberfläche, die zeigt:
 
@@ -96,7 +98,7 @@ sind anklickbar und führen zur passenden Detailseite.
 
 ### Update
 
-Neue Dateien nach `nas-pulse-src` kopieren, Image neu bauen (Schritt 2), Container neu starten.
+Unraid → **Docker** → **Check for Updates** → bei NAS Pulse **Apply Update**. Einstellungen und Verlauf bleiben erhalten (`/mnt/user/appdata/nas-pulse`).
 
 ## Einstellungen
 
