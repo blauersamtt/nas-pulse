@@ -5,7 +5,7 @@
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const S = { snap: null, page: 'overview', buf: [], open: new Set(), procQ: '', allProcs: null, histRange: 3600, fanRange: 21600, evCat: '',
+const S = { server: localStorage.getItem('np_server') || '', servers: [], localName: '', hubVersion: '', snap: null, page: 'overview', buf: [], open: new Set(), procQ: '', allProcs: null, histRange: 3600, fanRange: 21600, evCat: '',
   hbMetric: 'cpu', live: 'cpu', scope: 'all', h24: null, procSort: 'cpu', force: false, statP: 'month', statD: null, statM: 'cost',
   ws: null, retry: 1000, charts: {}, timer: null, badIcons: new Set(), modalResolve: null };
 
@@ -71,6 +71,8 @@ const IC = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>',
   up: '<path d="m6 11 6-6 6 6M12 19V5"/>',
   right: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  check: '<path d="m5 12 5 5L20 7"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   xc: '<circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/>',
   warn: '<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3"/><path d="M12 9v4M12 17h.01"/>',
   ok: '<path d="M20 6 9 17l-5-5"/>',
@@ -169,7 +171,7 @@ async function api(path, opts = {}) {
   const o = { credentials: 'same-origin', headers: {}, ...opts };
   if (o.body && typeof o.body !== 'string') { o.body = JSON.stringify(o.body); o.headers['Content-Type'] = 'application/json'; }
   if (o.method && o.method !== 'GET') o.headers['X-NP'] = '1';
-  const r = await fetch(path, o);
+  const r = await fetch(apiPath(path), o);
   if (r.status === 401 && !path.includes('login')) { showLogin(); throw new Error('Nicht angemeldet'); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.detail || r.statusText);
@@ -180,6 +182,123 @@ function toast(msg, err = false) {
   t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
   $('#toasts').appendChild(t); setTimeout(() => t.remove(), err ? 7000 : 4000);
 }
+
+
+/* ------------------------------------------------------------------ Mehrere Server */
+const LOCAL_API = ['/api/remotes', '/api/linkkey', '/api/login', '/api/logout', '/api/me'];
+const apiPath = (p) => (S.server && p.startsWith('/api/') && !LOCAL_API.some((x) => p.startsWith(x)) ? `/r/${S.server}${p}` : p);
+const curServer = () => S.servers.find((x) => x.id === S.server) || null;
+// Adresse des gerade gezeigten Servers (für Links und Backup-Adressen, die der Server selbst aufrufen muss)
+const srvOrigin = () => curServer()?.url || location.origin;
+const srvHost = () => { try { return new URL(srvOrigin()).hostname; } catch { return location.hostname; } };
+
+const SERVERS = {
+  async refresh() {
+    try {
+      const r = await api('/api/remotes');
+      S.servers = r.items || []; S.hubVersion = r.version; if (r.name) S.localName = r.name;
+      if (S.server && !curServer()) this.switchTo('');
+      this.menu(); this.chrome();
+    } catch (e) { console.warn(e); }
+  },
+  chrome() {
+    const b = $('#host-btn'); if (!b) return;
+    b.classList.toggle('remote', !!S.server);
+    $('#host-chev').classList.toggle('hidden', false);
+  },
+  menu() {
+    const m = $('#srv-menu'); if (!m) return;
+    const dot = (x) => `<span class="dot ${x.ok ? 'ok' : x.ok === false ? 'bad' : 'idle'}"></span>`;
+    const row = (id, name, sub, x) => `<button type="button" role="menuitemradio" aria-checked="${S.server === id}" data-srv="${esc(id)}">${x ? dot(x) : '<span class="dot ok"></span>'}<span><b>${esc(name)}</b><small>${sub}</small></span>${S.server === id ? ico('check') : ''}</button>`;
+    m.innerHTML = row('', S.localName || 'Dieses NAS', 'hier installiert')
+      + S.servers.map((x) => row(x.id, x.name, x.ok ? `${esc(x.url.replace(/^https?:\/\//, ''))}${x.latency_ms != null ? ` · ${n0(x.latency_ms)} ms` : ''}${x.version && x.version !== S.hubVersion ? ` · <span class="t-warn">v${esc(x.version)}</span>` : ''}` : `<span class="t-crit">${esc(x.error || 'wird geprüft…')}</span>`, x)).join('')
+      + `<a href="#settings" data-srv-manage>${ico('plus')} Server ${S.servers.length ? 'verwalten' : 'hinzufügen'}</a>`;
+  },
+  toggle(open) {
+    const m = $('#srv-menu'), b = $('#host-btn');
+    const on = open ?? m.classList.contains('hidden');
+    if (on) this.menu();
+    m.classList.toggle('hidden', !on); b.setAttribute('aria-expanded', on);
+  },
+  switchTo(id) {
+    if (S.server === id) return;
+    S.server = id; localStorage.setItem('np_server', id);
+    if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
+    S.snap = null; S.buf = []; S.allProcs = null; S.open = new Set();
+    $('#host-name').textContent = id ? (curServer()?.name || 'Server') : (S.localName || 'NAS');
+    $('#host-line').textContent = 'verbinde…'; $('#host-av').textContent = $('#host-name').textContent.slice(0, 2).toUpperCase();
+    setHtml($('#alerts-top'), '');
+    this.chrome(); this.menu();
+    if (S.page === 'settings' || PAGES[S.page]) render();
+    connect(); seedBuf();
+  },
+};
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('#host-btn');
+  if (b) { SERVERS.toggle(); return; }
+  const it = e.target.closest('[data-srv]');
+  if (it) { SERVERS.toggle(false); SERVERS.switchTo(it.dataset.srv); return; }
+  if (e.target.closest('[data-srv-manage]')) { SERVERS.toggle(false); if (S.server) SERVERS.switchTo(''); return; }
+  if (!e.target.closest('#srv-menu')) $('#srv-menu')?.classList.add('hidden');
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') SERVERS.toggle(false); });
+
+// Einstellungen → Server
+const SRVSET = {
+  edit: null,
+  async load() {
+    const box = $('#page [data-slot="sg-servers"]'); if (!box) return;
+    if (S.server) {
+      box.innerHTML = `<div class="muted small">Du siehst gerade <b>${esc(curServer()?.name || '')}</b>. Server verwaltest du auf dem NAS Pulse, bei dem du angemeldet bist: <button class="btn small" data-act="srv:home">zurück zu ${esc(S.localName || 'diesem NAS')}</button></div>`;
+      return;
+    }
+    await SERVERS.refresh();
+    const e = this.edit;
+    box.innerHTML = `${S.servers.length ? `<table class="srvtbl"><thead><tr><th>Server</th><th>Adresse</th><th>Status</th><th></th></tr></thead><tbody>${S.servers.map((x) => `<tr>
+        <td><b>${esc(x.name)}</b>${x.version ? `<div class="muted small">NAS Pulse v${esc(x.version)}${x.version !== S.hubVersion ? ' – <span class="t-warn">anderer Stand, bitte beide aktualisieren</span>' : ''}</div>` : ''}</td>
+        <td class="small"><code>${esc(x.url)}</code></td>
+        <td>${x.ok ? tag('verbunden', 'ok') + (x.latency_ms != null ? `<div class="muted small">${n0(x.latency_ms)} ms</div>` : '') : x.ok === false ? `${tag('Problem', 'crit')}<div class="muted small">${esc(x.error || '')}</div>` : tag('wird geprüft', 'info')}</td>
+        <td class="r nowrap"><button class="btn xs" data-act="srv:edit" data-id="${esc(x.id)}">Ändern</button> <button class="btn xs icon ghost" data-act="srv:del" data-id="${esc(x.id)}" aria-label="Server entfernen" data-tip="Server entfernen">${ico('xc')}</button></td></tr>`).join('')}</tbody></table>`
+      : '<div class="muted small mb">Noch kein weiterer Server. Ein zweites NAS (z. B. offsite über Tailscale) braucht dort ebenfalls NAS Pulse – dann hier eintragen.</div>'}
+      <div class="srvform"><h3>${e ? `„${esc(e.name)}“ ändern` : 'Server hinzufügen'}</h3>
+        <label>Name <input type="text" id="srv-name" maxlength="40" placeholder="z. B. Offsite" value="${esc(e?.name || '')}"></label>
+        <label>Adresse <input type="text" id="srv-url" placeholder="http://100.x.y.z:8765" value="${esc(e?.url || '')}" autocomplete="off" spellcheck="false"></label>
+        <label>Zugangsschlüssel <input type="password" id="srv-key" placeholder="${e ? 'leer lassen = bisheriger Schlüssel' : 'npk_… (vom anderen NAS Pulse)'}" autocomplete="off" spellcheck="false"></label>
+        <div class="sf-actions"><button class="btn small primary" data-act="srv:save">${e ? 'Speichern' : 'Verbinden'}</button>${e ? '<button class="btn small ghost" data-act="srv:cancel">Abbrechen</button>' : ''}
+          <span class="muted small">Adresse: die Tailscale-IP (100.…) oder der MagicDNS-Name des anderen Servers, mit Port 8765.</span></div></div>
+      <div class="sdiv"></div>
+      <h3>Dieses NAS Pulse bei einem anderen einbinden</h3>
+      <div class="muted small mb">Diesen Schlüssel beim anderen NAS Pulse unter Einstellungen → Server eintragen. Er erlaubt vollen Zugriff auf dieses NAS Pulse – wie ein Passwort behandeln.</div>
+      <div class="copyrow"><code id="srv-own">••••••••••••••••••••••••</code><button class="btn small" data-act="srv:show">Anzeigen</button><button class="btn small" data-act="srv:copy">Kopieren</button><button class="btn small ghost" data-act="srv:rotate" data-tip="Alter Schlüssel wird ungültig">Neu erzeugen</button></div>`;
+  },
+  async act(a, d) {
+    if (a === 'home') return SERVERS.switchTo('');
+    if (a === 'edit') { this.edit = S.servers.find((x) => x.id === d.id) || null; return this.load(); }
+    if (a === 'cancel') { this.edit = null; return this.load(); }
+    if (a === 'del') {
+      const x = S.servers.find((y) => y.id === d.id);
+      if (!confirm(`Server „${x?.name}“ entfernen? Auf dem Server selbst bleibt NAS Pulse unverändert.`)) return;
+      try { await api(`/api/remotes/${encodeURIComponent(d.id)}`, { method: 'DELETE' }); toast('Entfernt'); this.load(); } catch (e) { toast(e.message, true); }
+      return;
+    }
+    if (a === 'save') {
+      const body = { name: $('#srv-name').value, url: $('#srv-url').value, key: $('#srv-key').value, id: this.edit?.id };
+      toast('Verbinde…');
+      try { await api('/api/remotes', { method: 'POST', body }); toast(this.edit ? 'Gespeichert' : 'Verbunden – oben links beim Namen umschalten'); this.edit = null; this.load(); }
+      catch (e) { toast(e.message, true); }
+      return;
+    }
+    if (a === 'show' || a === 'copy' || a === 'rotate') {
+      try {
+        if (a === 'rotate' && !confirm('Neuen Schlüssel erzeugen? Andere NAS Pulse, die diesen Server eingebunden haben, verlieren den Zugriff, bis du dort den neuen einträgst.')) return;
+        const r = a === 'rotate' ? await api('/api/linkkey/rotate', { method: 'POST' }) : await api('/api/linkkey', { headers: { 'X-NP': '1' } });
+        $('#srv-own').textContent = r.key;
+        if (a === 'copy') { await navigator.clipboard.writeText(r.key); toast('Schlüssel kopiert'); }
+        if (a === 'rotate') toast('Neuer Schlüssel erzeugt');
+      } catch (e) { toast(e.message || 'Kopieren nicht möglich – bitte anzeigen und markieren', true); }
+    }
+  },
+};
 
 /* ------------------------------------------------------------------ Modal */
 function modal(html, wide = false) {
@@ -614,7 +733,7 @@ function procBtns(p, { kill = true, full = false, who = '' } = {}) {
 }
 function webuiLink(c) {
   if (!c.webui || c.state !== 'running') return '';
-  const url = c.webui.replace('[IP]', location.hostname).replace(/\[PORT:(\d+)\]/, '$1');
+  const url = c.webui.replace('[IP]', srvHost()).replace(/\[PORT:(\d+)\]/, '$1');
   if (!/^https?:\/\//.test(url)) return '';
   return `<a class="btn xs icon" href="${esc(url)}" target="_blank" rel="noopener" aria-label="WebUI öffnen" data-tip="WebUI öffnen">${ico('ext')}</a>`;
 }
@@ -1163,7 +1282,7 @@ const BACKUP = {
     if (box.innerHTML) { box.innerHTML = ''; return; }
     try {
       const r = await api('/api/backups');
-      const url = `${location.origin}/api/hb/${r.token}/NAME`;
+      const url = `${srvOrigin()}/api/hb/${r.token}/NAME`;
       box.innerHTML = `<div class="bkhelp"><p>Jedes Backup ruft nach dem Lauf diese Adresse auf – <b>NAME</b> durch einen eigenen Namen ersetzen (z. B. <code>appdata</code>). Die Adresse ist geheim, wie ein Passwort.</p>
         <div class="copyrow"><code id="bk-url">${esc(url)}</code><button class="btn small" data-act="bk:copy" data-t="bk-url">Kopieren</button></div>
         <ul class="steps"><li><b>User Scripts</b> (nach dem Backup-Befehl): <code>curl -fsS -m 10 "${esc(url.replace('NAME', 'mein-backup'))}"</code></li>
@@ -1178,7 +1297,7 @@ const BACKUP = {
   },
 };
 
-const unraidDocker = () => `http://${location.hostname}/Docker`;
+const unraidDocker = () => `http://${srvHost()}/Docker`;
 
 /* ------------------------------------------------------------------ Strompreis (ElCom) */
 const CUR = () => S.snap?.currency || '€';
@@ -1430,7 +1549,8 @@ const SETTINGS = {
 PAGES.settings = {
   title: 'Einstellungen',
   sub: 'Alles, was sonst im Unraid-Template steht – hier geändert gilt es sofort.',
-  mount: () => `<div class="panel mb"><div class="panel-h">Strompreis ${info('Schweiz: Tarif deiner Gemeinde automatisch von der ElCom. Sonst gilt der feste Preis.')}<span class="right" data-slot="ttag"></span></div>
+  mount: () => `<div class="panel mb" id="srv-panel"><h2>Server ${info('Weitere Server mit NAS Pulse einbinden, z. B. ein Offsite-NAS über Tailscale. Umschalten oben links beim Namen.')}</h2><div data-slot="sg-servers"><div class="empty">lade…</div></div></div>
+    <div class="panel mb"><div class="panel-h">Strompreis ${info('Schweiz: Tarif deiner Gemeinde automatisch von der ElCom. Sonst gilt der feste Preis.')}<span class="right" data-slot="ttag"></span></div>
       <div data-slot="tariff" class="t-box"><div class="empty">lade…</div></div><div class="sdiv"></div><div data-slot="sg-strom"></div></div>
     <div class="panel mb"><h2>Modem ${info('Sagemcom-Glasfasermodem (z. B. Fiber Box): Signalpegel, Temperatur und WAN-IP auf der Seite „Netzwerk“.')}</h2><div data-slot="sg-modem"><div class="empty">lade…</div></div></div>
     <div class="panel mb" id="sg-unifi-panel"><h2>UniFi ${info('UDM, UDM Pro/SE, UCG oder Cloud Key: Geräte, Clients und Internet auf der Seite „UniFi-Netz“. NAS Pulse liest nur.')}</h2><div data-slot="sg-unifi"><div class="empty">lade…</div></div></div>
@@ -1443,7 +1563,7 @@ PAGES.settings = {
     <div class="grid g2 mb"><div class="panel"><h2>Anmeldung</h2><div data-slot="sg-pw"><div class="empty">lade…</div></div></div>
       <div class="panel"><h2>USV</h2><div data-slot="sg-ups"><div class="empty">lade…</div></div></div></div>
     <div class="panel"><h2>Nur im Unraid-Template</h2><div data-slot="sg-container"></div></div>`,
-  init() { TARIFF.open = false; TARIFF.bind($('#page')); SETTINGS.bind($('#page')); TARIFF.load(); SETTINGS.load(); },
+  init() { TARIFF.open = false; TARIFF.bind($('#page')); SETTINGS.bind($('#page')); TARIFF.load(); SETTINGS.load(); SRVSET.edit = null; SRVSET.load(); },
   update() {},
 };
 
@@ -1542,7 +1662,7 @@ PAGES.stats = {
     const t = r.total, pv = r.prev || {}, cur = r.currency || CUR(), m = (v, d = 2) => (v == null ? '–' : `${n1(v, d)} ${cur}`);
     setSlot('slabel', esc(r.label));
     $('#st-prev').disabled = !r.prev_ok; $('#st-next').disabled = !r.next_ok; $('#st-today').disabled = r.current;
-    $('#st-csv').href = `/api/stats.csv?period=${r.period}&d=${r.date}`;
+    $('#st-csv').href = apiPath(`/api/stats.csv?period=${r.period}&d=${r.date}`);
     // Vergleich: im laufenden Zeitraum die Hochrechnung mit dem ganzen Vorzeitraum vergleichen
     const vs = `gegenüber ${pv.label || 'davor'}`;
     // nur vergleichen, wenn der Zeitraum davor weitgehend gemessen ist (sonst z. B. „+2000 %“ im ersten Jahr)
@@ -1923,6 +2043,7 @@ async function doAction(d) {
     return;
   }
   if (kind === 'fan') return PAGES.fans.act(act, d);
+  if (kind === 'srv') return SRVSET.act(act, d);
   if (kind === 'bk') {
     if (act === 'help') return BACKUP.help();
     if (act === 'copy') { const t = $('#' + (d.t || 'bk-url'))?.textContent || ''; try { await navigator.clipboard.writeText(t); toast('Adresse kopiert'); } catch { toast('Kopieren nicht möglich – bitte markieren und kopieren', true); } return; }
@@ -2145,13 +2266,15 @@ const reseed = () => { clearTimeout(seedT); seedT = setTimeout(seedBuf, 1500); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) reseed(); });
 
 function connect() {
-  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${S.server ? `/r/${S.server}` : ''}/ws`);
   S.ws = ws;
   ws.onopen = () => { S.retry = 1000; $('#conn span').textContent = 'live'; $('#conn').classList.add('on'); if (S.buf.length) reseed(); };
   ws.onmessage = (e) => onSnap(JSON.parse(e.data));
   ws.onclose = (e) => {
     $('#conn span').textContent = 'getrennt – verbinde neu…'; $('#conn').classList.remove('on');
     if (e.code === 4401) return showLogin();
+    if (e.code === 4404) return SERVERS.switchTo('');
+    if (e.code === 4502) $('#conn span').textContent = `${curServer()?.name || 'Server'} nicht erreichbar – versuche erneut…`;
     setTimeout(connect, S.retry); S.retry = Math.min(15000, S.retry * 1.6);
   };
 }
@@ -2176,12 +2299,14 @@ $('#login-form').addEventListener('submit', async (e) => {
 async function start() {
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
   buildDock(); route(); connect(); seedBuf();
+  SERVERS.refresh(); clearInterval(S.srvT); S.srvT = setInterval(() => SERVERS.refresh(), 60000);
 }
 document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = ico(el.dataset.icon); });
 (async () => {
   try {
     const me = await (await fetch('/api/me', { credentials: 'same-origin' })).json();
     if (me.version) document.getElementById('app-version').textContent = `v${me.version}`;
+    S.localName = me.name || '';
     if (me.auth) start(); else showLogin(me.password_generated);
   } catch { showLogin(); }
 })();

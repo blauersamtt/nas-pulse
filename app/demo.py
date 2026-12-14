@@ -5,6 +5,7 @@ Zum Ausprobieren der Oberfläche ohne Unraid – gleiche Datenstruktur wie die e
 from __future__ import annotations
 
 import math
+import os
 import random
 import time
 
@@ -105,7 +106,7 @@ class Demo:
 
     # ------------------------------------------------------------------ Hilfen
     def host(self) -> dict:
-        return {"name": "Tower", "unraid": "7.0.1", "kernel": "6.6.78-Unraid", "cpu_model": "12th Gen Intel(R) Core(TM) i9-12900K",
+        return {"name": os.environ.get("NP_DEMO_NAME", "Tower"), "unraid": "7.0.1", "kernel": "6.6.78-Unraid", "cpu_model": "12th Gen Intel(R) Core(TM) i9-12900K",
                 "boot_ts": T0 - 86400 * 12.4, "rapl": True}
 
     @staticmethod

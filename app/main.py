@@ -18,6 +18,7 @@ from collections import deque
 from datetime import date
 from pathlib import Path
 
+import httpx
 import psutil
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
@@ -36,12 +37,13 @@ from .modem import Modem, fetch_modem, describe_error as modem_error
 from .disks import DiskWatch
 from .extras import Backups, ImageUpdates, Plug, WeeklyReport, duplicacy_report, fetch_plug, plug_error
 from .fans import FanControl
+from .remotes import Remotes
 from .rules import RuleEngine, metric_list, metrics as rule_metrics, validate as validate_rules
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -70,6 +72,8 @@ class Engine:
         self.unifi.on_event = self.event
         self.modem = Modem()
         self.modem.on_event = self.event
+        self.remotes = Remotes()
+        self.remotes.on_event = self.event
         if S.demo:
             from .demo import Demo
             self.demo = Demo()
@@ -122,7 +126,8 @@ class Engine:
     # ------------------------------------------------------------------ Schleifen
     async def start(self) -> None:
         self.tasks = [asyncio.create_task(self._guard(f)) for f in (self.fast_loop, self.docker_loop, self.slow_loop, self.inet_loop, self.security_loop, self.tariff.loop, self.unifi.loop, self.modem.loop,
-                                                                    self.plug.loop, self.backups.loop, self.updates.loop, self.report.loop)]
+                                                                    self.plug.loop, self.backups.loop, self.updates.loop, self.report.loop,
+                                                                    self.remotes.loop)]
 
     async def _guard(self, fn) -> None:
         while True:
@@ -497,8 +502,21 @@ def valid_token(tok: str | None) -> bool:
 _fails: dict[str, list[float]] = {}
 
 
+def _bearer(h) -> bool:
+    a = h.get("authorization") or ""
+    return a[:7].lower() == "bearer " and engine.remotes.key_ok(a[7:].strip())
+
+
+def authed(request: Request) -> bool:
+    return valid_token(request.cookies.get("np_session")) or _bearer(request.headers)
+
+
+def _ws_authed(ws: WebSocket) -> bool:
+    return valid_token(ws.cookies.get("np_session")) or _bearer(ws.headers)
+
+
 def require(request: Request, write: bool = False) -> None:
-    if not valid_token(request.cookies.get("np_session")):
+    if not authed(request):
         raise HTTPException(401, "Nicht angemeldet")
     if write:
         if request.headers.get("x-np") != "1":
@@ -598,7 +616,8 @@ async def health():
 
 @app.get("/api/me")
 async def me(request: Request):
-    return {"auth": valid_token(request.cookies.get("np_session")), "demo": S.demo, "version": VERSION,
+    ok = authed(request)
+    return {"auth": ok, "link": True, "name": (engine.snap.get("host") or {}).get("name") if ok else None, "demo": S.demo, "version": VERSION,
             "password_generated": S.password_generated}
 
 
@@ -769,6 +788,80 @@ async def backups_delete(request: Request, job: str):
     engine.backups.delete(job)
     engine.store.add_event("info", "audit", f"Backup-Überwachung „{job[:40]}“ entfernt")
     return {"jobs": engine.backups.view()}
+
+
+# ====================================================================== Mehrere Server
+def _remote(rid: str) -> dict:
+    it = engine.remotes.get(rid)
+    if not it:
+        raise HTTPException(404, "Diesen Server gibt es nicht (mehr)")
+    return it
+
+
+@app.get("/api/remotes")
+async def remotes_get(request: Request):
+    require(request)
+    return {"items": engine.remotes.public(), "version": VERSION, "name": (engine.snap.get("host") or {}).get("name")}
+
+
+@app.post("/api/remotes")
+async def remotes_add(request: Request, body: dict = Body(...)):
+    require_setting(request)
+    try:
+        it = await engine.remotes.add(str(body.get("name") or ""), str(body.get("url") or ""), str(body.get("key") or ""),
+                                      rid=body.get("id") or None)
+    except KeyError:
+        raise HTTPException(404, "Diesen Server gibt es nicht (mehr)")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    engine.store.add_event("info", "audit", f"Server „{it['name']}“ {'geändert' if body.get('id') else 'hinzugefügt'} ({it['url']})")
+    return {"items": engine.remotes.public()}
+
+
+@app.delete("/api/remotes/{rid}")
+async def remotes_delete(request: Request, rid: str):
+    require_setting(request)
+    it = _remote(rid)
+    engine.remotes.delete(rid)
+    engine.store.add_event("info", "audit", f"Server „{it['name']}“ entfernt")
+    return {"items": engine.remotes.public()}
+
+
+@app.get("/api/linkkey")
+async def linkkey_get(request: Request):
+    require_setting(request)
+    return {"key": engine.remotes.key()}
+
+
+@app.post("/api/linkkey/rotate")
+async def linkkey_rotate(request: Request):
+    require_setting(request)
+    engine.store.add_event("info", "audit", "Zugangsschlüssel für andere NAS Pulse neu erzeugt")
+    return {"key": engine.remotes.rotate()}
+
+
+_HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "upgrade", "cookie", "authorization",
+        "accept-encoding", "proxy-authorization", "proxy-connection", "x-forwarded-for", "x-real-ip"}
+
+
+@app.api_route("/r/{rid}/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def remote_proxy(request: Request, rid: str, path: str):
+    """Leitet Aufrufe der Oberfläche an ein anderes NAS Pulse weiter (dessen Anmeldung gilt dort)."""
+    require(request)
+    it = _remote(rid)
+    if ".." in path or path.startswith(("/", "login", "logout", "hb/", "remotes", "linkkey")) or "\\" in path:
+        raise HTTPException(400, "Nicht erlaubt")
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP}
+    headers.update(engine.remotes.headers(it))
+    try:
+        r = await engine.remotes.client.request(request.method, f"{it['url']}/api/{path}", params=request.query_params,
+                                                content=await request.body(), headers=headers)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Server „{it['name']}“ nicht erreichbar ({type(e).__name__})")
+    if r.status_code == 401:
+        raise HTTPException(502, f"Server „{it['name']}“: Zugangsschlüssel stimmt nicht mehr – unter Einstellungen → Server neu eintragen")
+    keep = {k: v for k, v in r.headers.items() if k.lower() in ("content-type", "content-disposition", "cache-control")}
+    return Response(content=r.content, status_code=r.status_code, headers=keep)
 
 
 @app.post("/api/updates/check")
@@ -1167,7 +1260,7 @@ async def process_action(request: Request, pid: int, body: dict = Body(...)):
 
 @app.websocket("/ws")
 async def ws(websocket: WebSocket):
-    if not valid_token(websocket.cookies.get("np_session")):
+    if not _ws_authed(websocket):
         await websocket.close(code=4401)
         return
     await websocket.accept()
@@ -1181,6 +1274,42 @@ async def ws(websocket: WebSocket):
         pass
     finally:
         engine.clients.discard(websocket)
+
+
+@app.websocket("/r/{rid}/ws")
+async def ws_remote(websocket: WebSocket, rid: str):
+    """Live-Daten eines anderen NAS Pulse durchreichen."""
+    if not _ws_authed(websocket):
+        await websocket.close(code=4401)
+        return
+    it = engine.remotes.get(rid)
+    if not it:
+        await websocket.close(code=4404)
+        return
+    await websocket.accept()
+    from websockets.asyncio.client import connect as ws_connect
+    uri = ("wss" if it["url"].startswith("https") else "ws") + ":" + it["url"].split(":", 1)[1] + "/ws"
+    try:
+        async with ws_connect(uri, additional_headers=engine.remotes.headers(it), max_size=2 ** 25, open_timeout=10,
+                              ping_interval=20, ping_timeout=20) as up:
+            async def down():
+                async for msg in up:
+                    await websocket.send_text(msg if isinstance(msg, str) else msg.decode())
+
+            async def keep():
+                while True:
+                    await websocket.receive_text()
+
+            tasks = [asyncio.create_task(down()), asyncio.create_task(keep())]
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+    except WebSocketDisconnect:
+        return
+    except Exception as e:  # Server weg, Schlüssel falsch, Zeitüberschreitung
+        log.info("Live-Verbindung zu %s: %s", it["name"], e)
+    with contextlib.suppress(Exception):
+        await websocket.close(code=4502)
 
 
 def run() -> None:

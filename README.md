@@ -12,6 +12,7 @@ Monitoring-Container für Unraid. Eine Weboberfläche, die zeigt:
 - **Strom** – CPU-Paket per Intel RAPL, Gesamtverbrauch über USV (apcupsd oder NUT) oder CPU + eingestellter Rest, Kosten heute/Woche/Monat/Jahr mit Hochrechnung, *geschätzter* Verbrauch pro Container/Dienst
 - **Temperaturen & Lüfter** – alle Sensoren (coretemp, NVMe, Mainboard, GPU), Plattentemperaturen aus Unraid
 - **Netzwerk** – jede Schnittstelle mit Auslastung, wer verbunden ist (SMB/NFS/SSH), offene Ports, Traffic je Container
+- **Mehrere Server** – weitere NAS (z. B. offsite über Tailscale) einbinden und oben links beim Namen umschalten; Warnung, wenn einer nicht mehr antwortet
 - **Lüfter & Regeln** – Drehzahlen mit Verlauf; Lüfter nach Plattentemperatur steuern (Kurve oder fester Wert), Lüfter ausmessen; eigene Wenn-dann-sonst-Regeln, die auch Nachrichten senden oder Container pausieren. Mit Notbremse und Rückgabe ans BIOS
 - **Plattengesundheit** – SMART-Werte (wiederzugewiesene, schwebende, unlesbare Sektoren, CRC, SSD-Abnutzung) mit Warnung, sobald eine Platte schlechter wird; liest Unraids eigene Prüfung, weckt keine Platte
 - **Speicher-Prognose** – Zuwachs pro Monat und „voll in ca. …“ für Array und Pools, aus dem Belegungsverlauf
@@ -135,6 +136,16 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 | `NP_HISTORY_DAYS` | `7` | Aufbewahrung des Verlaufs |
 | `NP_INTERVAL` | `2` | Aktualisierung in Sekunden |
 | `NP_DEMO` | `0` | `1` = Demo-Daten (zum Ausprobieren ohne Unraid) |
+
+## Mehrere Server (z. B. Offsite-NAS über Tailscale)
+
+Auf jedem Server läuft ein eigenes NAS Pulse. Eines davon ist die Hauptinstanz, über die du alle anschaust:
+
+1. Auf dem zweiten Server NAS Pulse installieren (gleiches Template). Dort unter **Einstellungen → Server → „Dieses NAS Pulse bei einem anderen einbinden“** den Zugangsschlüssel kopieren.
+2. In der Hauptinstanz unter **Einstellungen → Server** Name, Adresse (Tailscale-IP `100.x.y.z` oder MagicDNS-Name, Port 8765) und Schlüssel eintragen → **Verbinden**.
+3. Oben links auf den Servernamen klicken und umschalten. Alle Seiten zeigen dann den gewählten Server – Live-Daten, Verlauf, Lüfter, Backups, Einstellungen.
+
+Nur die Hauptinstanz muss den anderen Server erreichen (der Browser nicht). Antwortet ein Server 3 Minuten lang nicht, warnt die Hauptinstanz. Der Schlüssel gibt vollen Zugriff – wie ein Passwort behandeln; „Neu erzeugen“ macht den alten ungültig.
 
 ## Lüfter steuern & Regeln
 
