@@ -914,10 +914,43 @@ PAGES.network = {
   sub: 'Schnittstellen, Verbindungen, offene Ports und die Leitung nach draußen.',
   mount: () => `<div class="grid g2 mb"><div class="panel"><div class="panel-h">Internet <span class="right"><button class="btn small" data-act="net:speedtest">Speedtest starten</button></span></div><div data-slot="inet"></div></div>
     <div class="panel"><h2>Datenverkehr (10 min)</h2><canvas class="chart tall" id="ch-n-net"></canvas>${legend([['Empfangen', COL.rx], ['Gesendet', COL.tx]])}</div></div>
+    <div class="panel mb hidden" id="modem-panel"><div class="panel-h">Glasfaser-Modem ${info('Werte, die das Modem auch auf seiner Login-Seite zeigt – NAS Pulse braucht dafür kein Passwort und ändert nichts.')}<span class="right" data-slot="m-head"></span></div>
+      <div class="grid g2"><div data-slot="m-body"></div>
+      <div><h2 class="panel-h">Empfangspegel (24 h)</h2><canvas class="chart" id="ch-m-rx"></canvas><div class="muted small">Sinkt der Pegel langsam, ist oft ein Stecker verschmutzt oder die Faser geknickt.</div></div></div></div>
     <div class="panel mb"><h2>Schnittstellen</h2><div data-slot="ifaces"></div></div>
     <div class="grid g2"><div class="panel"><h2>Wer ist verbunden / was erzeugt Traffic?</h2><div data-slot="clients"></div></div>
     <div class="panel"><h2>Offene Ports (lauschende Dienste)</h2><div data-slot="ports"></div></div></div>`,
+  init() { S.mhist = null; this.loadModem(); S.timer = setInterval(() => this.loadModem(), 300000); },
+  async loadModem() {
+    if (!S.snap?.modem?.enabled || S.mload) return;
+    S.mload = true;
+    try {
+      const d = await api('/api/history?keys=m_rx,m_temp&range=86400');
+      if (S.page !== 'network') return;
+      S.mhist = d; this.drawModem();
+    } catch (e) { console.error(e); } finally { S.mload = false; }
+  },
+  drawModem() {
+    const d = S.mhist; if (!d) return;
+    chart('ch-m-rx', { span: 86400, min: -30, max: -5, fmt: (v) => n1(v, 0) + ' dBm' })?.set([{ label: 'Empfang', color: COL.rx, data: (d.series.m_rx || []).map((r) => [r[0], r[1]]) }]);
+  },
+  modem(m) {
+    const box = $('#modem-panel'); if (!box) return;
+    box.classList.toggle('hidden', !m?.enabled);
+    if (!m?.enabled) return;
+    const q = m.rx_q, qt = { ok: ['ok', 'gut'], warn: ['warn', 'schwach'], crit: ['crit', 'kritisch'] }[q] || ['', '–'];
+    const pos = m.rx_dbm == null ? null : Math.min(100, Math.max(0, ((m.rx_dbm + 30) / 25) * 100));
+    setSlot('m-head', `<span class="muted small">${m.ok === false ? `<span class="t-crit">${esc(m.error || 'nicht erreichbar')}</span>` : `Firmware ${esc(m.fw || '–')}`}</span>${m.url ? ` <a class="btn small icon" href="${esc(m.url)}" target="_blank" rel="noopener" data-tip="Modem öffnen" aria-label="Modem öffnen">${ico('ext')}</a>` : ''}`);
+    setSlot('m-body', `<div class="stat-row">
+        <div class="stat"><div class="l">Signal empfangen</div><div class="v ${qt[0]}">${m.rx_dbm != null ? n1(m.rx_dbm, 1) + ' dBm' : '–'}</div><div class="muted small">${qt[1]}${q === 'ok' ? ' (−8 bis −25 dBm)' : ''}</div></div>
+        <div class="stat"><div class="l">Sendepegel</div><div class="v">${m.tx_dbm != null ? n1(m.tx_dbm, 1) + ' dBm' : '–'}</div></div>
+        <div class="stat"><div class="l">Modul-Temperatur</div><div class="v ${tcls(m.temp_c, 65, 70)}">${m.temp_c != null ? n0(m.temp_c) + ' °C' : '–'}</div></div></div>
+        ${pos != null ? `<div class="rxscale" aria-hidden="true"><i style="left:${pos.toFixed(1)}%"></i></div><div class="rxlab muted small"><span style="left:0">−30</span><span style="left:20%">−25</span><span style="left:54%">gut</span><span style="left:88%">−8</span><span style="right:0">−5 dBm</span></div>` : ''}
+        <div class="kv" style="margin-top:12px"><div>WAN-IPv4</div><div class="mono">${esc(m.wan_ip || '–')}</div><div>IPv6-Präfix</div><div class="mono">${esc(m.ipv6_prefix || '–')}</div><div>Gegenstelle (OLT)</div><div>${esc(m.olt || '–')}</div></div>`);
+    if (!S.mhist && !S.mload) this.loadModem();
+  },
   update(s) {
+    this.modem(s.modem);
     const i = s.internet, st = i.speedtest;
     setSlot('inet', `<div class="stat-row">
       <div class="stat"><div class="l">Status</div><div class="v ${i.online === false ? 'crit' : i.online ? 'ok' : ''}">${i.online === false ? 'OFFLINE' : i.online ? 'Online' : '…'}</div></div>
@@ -961,7 +994,7 @@ const ustat = (l, v, cls = '', sub = '') => `<div class="stat"><div class="l">${
 const sigCls = (dbm) => (dbm == null ? '' : dbm >= -60 ? 't-ok' : dbm >= -70 ? 't-warn' : 't-crit');
 const UNIFI_SETUP = `<div class="panel mb"><h2>UniFi verbinden</h2>
   <ol class="steps"><li>In UniFi Network: <b>Einstellungen → Control Plane → Integrations</b>, dort <b>API-Key erstellen</b> und kopieren.</li>
-  <li>In NAS Pulse unter <b>Einstellungen → UniFi</b> die Adresse der UDM eintragen (meist <code>https://192.168.1.1</code>) und den Schlüssel einfügen.</li>
+  <li>In NAS Pulse unter <b>Einstellungen → UniFi</b> die Adresse der UDM eintragen (ihre eigene IP, z. B. <code>https://192.168.1.1</code> – steht ein Modem davor, oft eine andere) und den Schlüssel einfügen.</li>
   <li><b>Verbindung testen</b>, dann <b>Speichern</b>. Nach ein paar Sekunden erscheinen hier Geräte und Clients.</li></ol>
   <div class="muted small mb">NAS Pulse liest nur – es ändert nichts an deinem Netz. Der Schlüssel bleibt auf dem NAS und wird nie an den Browser geschickt.</div>
   <a class="btn small primary" href="#settings" data-act="ui:unifi-setup">${ico('settings')} Zu den Einstellungen</a></div>`;
@@ -1180,6 +1213,7 @@ const SETTINGS = {
   renderGroup(group) {
     const box = $(`#page [data-slot="sg-${group}"]`); if (!box || !this.st) return;
     box.innerHTML = group === 'notify' ? this.form('notify', '<button class="btn small" type="button" data-ntest>Testnachricht senden</button>')
+      : group === 'modem' ? this.form('modem', '<button class="btn small" type="button" data-mtest>Verbindung testen</button>')
       : group === 'unifi' ? this.form('unifi', '<button class="btn small" type="button" data-utest>Verbindung testen</button>') : this.form(group);
   },
   renderPw() {
@@ -1194,7 +1228,7 @@ const SETTINGS = {
       <div class="muted small" style="margin-top:10px">Passwort vergessen? Auf dem Server <code>/mnt/user/appdata/nas-pulse/password.json</code> löschen und den Container neu starten – dann gilt wieder das Passwort aus dem Template.</div></form>`;
   },
   renderAll() {
-    ['strom', 'unifi', 'notify', 'actions', 'alerts', 'history', 'internet', 'ups'].forEach((g) => this.renderGroup(g));
+    ['strom', 'modem', 'unifi', 'notify', 'actions', 'alerts', 'history', 'internet', 'ups'].forEach((g) => this.renderGroup(g));
     if (S.scrollUnifi) { S.scrollUnifi = false; $('#sg-unifi-panel')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
     this.renderPw();
     setSlot('sg-container', `<div class="kv"><div>Port</div><div>${esc(this.st.container.port)}</div><div>Datenordner im Container</div><div>${esc(this.st.container.data_dir)}</div></div>
@@ -1248,6 +1282,17 @@ const SETTINGS = {
     root.addEventListener('click', async (e) => {
       const r = e.target.closest('[data-reset]');
       if (r) { const f = r.closest('.sform'); this.save(f.dataset.group, { [r.dataset.reset]: null }); return; }
+      const mt = e.target.closest('[data-mtest]');
+      if (mt) {
+        const f = mt.closest('.sform'), msg = f.querySelector('.sf-msg');
+        mt.disabled = true; msg.textContent = 'verbinde…';
+        try {
+          const r = await api('/api/settings/modem-test', { method: 'POST', body: { url: f.elements.modem_url.value.trim() } });
+          msg.textContent = '';
+          toast(`Verbunden: Signal ${n1(r.rx_dbm, 1)} dBm, Modul ${n0(r.temp_c)} °C, Firmware ${r.fw || '–'}. Jetzt speichern.`);
+        } catch (er) { msg.textContent = ''; toast(er.message, true); } finally { mt.disabled = false; }
+        return;
+      }
       const ut = e.target.closest('[data-utest]');
       if (ut) {
         const f = ut.closest('.sform'), msg = f.querySelector('.sf-msg'), el = f.elements;
@@ -1287,6 +1332,7 @@ PAGES.settings = {
   sub: 'Alles, was sonst im Unraid-Template steht – hier geändert gilt es sofort.',
   mount: () => `<div class="panel mb"><div class="panel-h">Strompreis ${info('Schweiz: Tarif deiner Gemeinde automatisch von der ElCom. Sonst gilt der feste Preis.')}<span class="right" data-slot="ttag"></span></div>
       <div data-slot="tariff" class="t-box"><div class="empty">lade…</div></div><div class="sdiv"></div><div data-slot="sg-strom"></div></div>
+    <div class="panel mb"><h2>Modem ${info('Sagemcom-Glasfasermodem (z. B. Fiber Box): Signalpegel, Temperatur und WAN-IP auf der Seite „Netzwerk“.')}</h2><div data-slot="sg-modem"><div class="empty">lade…</div></div></div>
     <div class="panel mb" id="sg-unifi-panel"><h2>UniFi ${info('UDM, UDM Pro/SE, UCG oder Cloud Key: Geräte, Clients und Internet auf der Seite „UniFi-Netz“. NAS Pulse liest nur.')}</h2><div data-slot="sg-unifi"><div class="empty">lade…</div></div></div>
     <div class="grid g2 mb"><div class="panel"><h2>Benachrichtigungen</h2><div class="muted small mb">Bei Warnungen (Temperatur, Ausfall, Sicherheit) eine Nachricht aufs Handy.</div><div data-slot="sg-notify"><div class="empty">lade…</div></div></div>
       <div class="panel"><h2>Eingriffe</h2><div data-slot="sg-actions"><div class="empty">lade…</div></div></div></div>

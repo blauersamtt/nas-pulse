@@ -83,8 +83,10 @@ FIELDS: list[dict] = [
     {"key": "apcupsd", "env": "NP_APCUPSD", "group": "ups", "label": "apcupsd (Unraid-USV)", "type": "hostport",
      "help": "In Unraid unter Settings → UPS Settings eingebaut. Standard 127.0.0.1:3551"},
     {"key": "nut", "env": "NP_NUT", "group": "ups", "label": "NUT-Server", "type": "hostport", "help": "Nur bei NUT-Plugin, z. B. 127.0.0.1:3493. Leer = aus"},
+    {"key": "modem_url", "env": "NP_MODEM_URL", "group": "modem", "label": "Adresse des Modems", "type": "url",
+     "help": "Sagemcom-Glasfasermodem (z. B. Fiber Box), meist http://192.168.1.1. NAS Pulse liest nur, was auch die Login-Seite zeigt – ohne Passwort. Leer = aus"},
     {"key": "unifi_url", "env": "NP_UNIFI_URL", "group": "unifi", "label": "Adresse der UniFi-Konsole", "type": "url",
-     "help": "UDM, UDM Pro/SE, UCG oder Cloud Key, z. B. https://192.168.1.1. Leer = aus"},
+     "help": "Eigene IP der UDM, UDM Pro/SE, UCG oder des Cloud Keys, z. B. https://192.168.1.1 – hängt ein Modem davor, oft eine andere Adresse. Leer = aus"},
     {"key": "unifi_key", "env": "NP_UNIFI_KEY", "group": "unifi", "label": "API-Key", "type": "key", "mask": True,
      "help": "In UniFi Network: Einstellungen → Control Plane → Integrations → API-Key erstellen. NAS Pulse liest nur, es ändert nichts"},
     {"key": "unifi_site", "env": "NP_UNIFI_SITE", "group": "unifi", "label": "Site", "type": "opt", "help": "Leer = die erste (bei einer UDM gibt es meist nur eine)"},
@@ -128,6 +130,9 @@ class Settings:
         self.dns_test = _env("NP_DNS_TEST", "cloudflare.com")
         self.public_ip_url = _env("NP_PUBLIC_IP_URL", "https://api.ipify.org")
         self.speedtest_url = _env("NP_SPEEDTEST_URL", "https://speed.cloudflare.com")
+
+        # Glasfasermodem (Sagemcom, Werte der Login-Seite)
+        self.modem_url = _env("NP_MODEM_URL", "")
 
         # UniFi-Konsole (nur lesend, offizielle Network-API mit API-Key)
         self.unifi_url = _env("NP_UNIFI_URL", "")

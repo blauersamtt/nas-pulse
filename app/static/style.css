@@ -634,3 +634,11 @@ td .btns { justify-content: flex-end; }
 tr.stale td { opacity: .62; }
 .utbl td:nth-child(2), .utbl td:nth-child(7), .utbl td:nth-child(8) { white-space: nowrap; }
 .utbl td:first-child { min-width: 190px; }
+
+/* Glasfaser-Pegel: −30 … −5 dBm, gut ab −25 */
+.rxscale { position: relative; height: 8px; border-radius: 8px; margin: 4px 0 4px;
+  background: linear-gradient(90deg, var(--down) 0 8%, #d99a1e 8% 20%, var(--up) 20% 88%, var(--down) 88%); opacity: .85; }
+.rxscale i { position: absolute; top: -4px; width: 4px; height: 16px; border-radius: 3px; background: var(--text); transform: translateX(-2px); }
+.rxlab { position: relative; height: 16px; }
+.rxlab span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.rxlab span:first-child { transform: none; } .rxlab span:last-child { transform: none; }

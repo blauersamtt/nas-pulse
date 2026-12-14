@@ -56,6 +56,8 @@ class Demo:
                         "g_cpu:plex": 2 + 22 * evening, "g_cpu:tdarr": 1 + 9 * night + 6 * evening, "g_cpu:immich": 1.5 + 3 * night,
                         "g_cpu:shfs": 0.5 + 4 * night, "g_w:plex": 1 + 24 * evening, "g_w:tdarr": 0.5 + 12 * night}
                 rows += [(ts, k, round(max(0.0, v), 2)) for k, v in vals.items()]
+                rows += [(ts, "m_rx", round(-15.6 + 0.15 * math.sin(ts / 13750) + rnd.uniform(-0.08, 0.08), 2)),
+                         (ts, "m_temp", round(51 + 2.5 * math.sin((h - 9) / 24 * 2 * math.pi), 2))]
             store.db.executemany("INSERT INTO metrics VALUES (?,?,?)", rows)
             # Stundenwerte für das Jahr davor (Auswertung Monat/Jahr), im Winter etwas mehr Last
             hrows = []
@@ -424,3 +426,12 @@ def demo_unifi() -> dict:
             "summary": {"online": sum(d["state"] == "ONLINE" for d in devices), "total": len(devices),
                         "down": [d["name"] for d in devices if d["state"] == "OFFLINE"], "updates": sum(d["fw_update"] for d in devices)},
             "clients": {"total": total, "wired": 12, "wireless": total - 13, "vpn": 1, "top": top, "rates": True}}
+
+
+def demo_modem() -> dict:
+    t = time.time()
+    rnd = random.Random(int(t // 60))
+    rx = round(-15.6 + rnd.uniform(-0.15, 0.15), 2)
+    return {"enabled": True, "ok": True, "error": None, "ts": t, "kind": "sagemcom", "url": "http://192.168.1.1",
+            "rx_dbm": rx, "tx_dbm": round(7.9 + rnd.uniform(-0.3, 0.3), 2), "temp_c": round(51.5 + 2 * math.sin(t / 3600), 2), "rx_q": "ok",
+            "fw": "SGCk10005096", "wan_ip": "203.0.113.25", "ipv6_prefix": "2001:db8:1234:5600::/56", "olt": "ALCL"}

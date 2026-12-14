@@ -31,11 +31,12 @@ from .procs import ProcCollector
 from .store import PERIODS, Alerts, Store, compute_stats, notify
 from .tariff import Tariff
 from .unifi import UniFi, describe_error as unifi_error
+from .modem import Modem, fetch_modem, describe_error as modem_error
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -62,6 +63,8 @@ class Engine:
         self.inet.on_event = self.event
         self.unifi = UniFi()
         self.unifi.on_event = self.event
+        self.modem = Modem()
+        self.modem.on_event = self.event
         if S.demo:
             from .demo import Demo
             self.demo = Demo()
@@ -98,7 +101,7 @@ class Engine:
 
     # ------------------------------------------------------------------ Schleifen
     async def start(self) -> None:
-        self.tasks = [asyncio.create_task(self._guard(f)) for f in (self.fast_loop, self.docker_loop, self.slow_loop, self.inet_loop, self.security_loop, self.tariff.loop, self.unifi.loop)]
+        self.tasks = [asyncio.create_task(self._guard(f)) for f in (self.fast_loop, self.docker_loop, self.slow_loop, self.inet_loop, self.security_loop, self.tariff.loop, self.unifi.loop, self.modem.loop)]
 
     async def _guard(self, fn) -> None:
         while True:
@@ -262,7 +265,7 @@ class Engine:
             "procs": sorted(self.all_procs, key=lambda p: -(p["cpu"] + (p["read_bps"] + p["write_bps"]) / 5e6))[:80],
             "security": {k: v for k, v in self.security.items() if k != "logins"},
             "actions_enabled": S.allow_actions, "price_kwh": self.tariff.price(), "currency": self.tariff.currency,
-            "unifi": self.unifi.state,
+            "unifi": self.unifi.state, "modem": self.modem.state,
         }
         snap["groups"] = [{**g, "procs": g["procs"][:6]} for g in groups[:60]]
         snap["insights"] = self.insights(snap, groups)
@@ -371,6 +374,11 @@ class Engine:
              "cpu_temp": snap["sensors"].get("cpu_temp"), "pkg_w": snap["power"].get("cpu_package"),
              "ups_w": snap["power"].get("total_w"), "net_rx": snap["net"]["rx_bps"], "net_tx": snap["net"]["tx_bps"],
              "inet_ms": snap["internet"].get("latency_ms"), "price": snap.get("price_kwh"), "inet_up": 1 if snap["internet"].get("online") else (0 if snap["internet"].get("online") is False else None)}
+        m = snap.get("modem") or {}
+        if m.get("ok"):  # Glasfaser: Empfangs-/Sendepegel und Modultemperatur
+            for k, src in (("m_rx", "rx_dbm"), ("m_tx", "tx_dbm"), ("m_temp", "temp_c")):
+                if m.get(src) is not None:
+                    v[k] = m[src]
         u = snap.get("unifi") or {}
         if u.get("ok"):  # UniFi: Clients und Internet-Durchsatz (Bit/s → Byte/s wie net_rx)
             v["u_clients"] = u["clients"]["total"]
@@ -609,9 +617,32 @@ async def settings_set(request: Request, body: dict = Body(...)):
     changed = [FIELD[k]["label"] for k in before if k not in errors and getattr(S, k) != before[k]]
     if changed:  # Werte selbst nicht ins Protokoll (Benachrichtigungs-URL enthält oft ein Token)
         engine.store.add_event("info", "audit", "Einstellungen geändert: " + ", ".join(changed))
+    if not S.demo and "modem_url" in changes and "modem_url" not in errors:
+        asyncio.get_running_loop().create_task(engine.modem.poll())
     if not S.demo and any(k.startswith("unifi_") and k not in errors for k in changes):
         asyncio.get_running_loop().create_task(engine.unifi.poll())  # gleich mit den neuen Werten abfragen
     return {**_settings_state(), "errors": errors}
+
+
+@app.post("/api/settings/modem-test")
+async def settings_modem_test(request: Request, body: dict = Body(default={})):
+    """Modem abfragen, ohne zu speichern (nur Werte der Login-Seite, Gast-Zugang)."""
+    require_setting(request)
+    if S.demo:
+        from .demo import demo_modem
+        st = demo_modem()
+    else:
+        try:
+            url = S.coerce("modem_url", str(body.get("url") or S.modem_url or "").strip())
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        if not url:
+            raise HTTPException(400, "Adresse des Modems eintragen, z. B. http://192.168.1.1")
+        try:
+            st = await fetch_modem(url)
+        except Exception as e:
+            raise HTTPException(502, modem_error(e))
+    return {"ok": True, "rx_dbm": st["rx_dbm"], "temp_c": st["temp_c"], "fw": st["fw"]}
 
 
 @app.get("/api/unifi")

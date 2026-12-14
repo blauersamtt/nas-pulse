@@ -12,6 +12,7 @@ Monitoring-Container für Unraid. Eine Weboberfläche, die zeigt:
 - **Strom** – CPU-Paket per Intel RAPL, Gesamtverbrauch über USV (apcupsd oder NUT) oder CPU + eingestellter Rest, Kosten heute/Woche/Monat/Jahr mit Hochrechnung, *geschätzter* Verbrauch pro Container/Dienst
 - **Temperaturen & Lüfter** – alle Sensoren (coretemp, NVMe, Mainboard, GPU), Plattentemperaturen aus Unraid
 - **Netzwerk** – jede Schnittstelle mit Auslastung, wer verbunden ist (SMB/NFS/SSH), offene Ports, Traffic je Container
+- **Glasfaser-Modem** – Sagemcom-Boxen (z. B. Fiber Box X6): Empfangs- und Sendepegel der Faser mit 24-h-Verlauf, Modultemperatur, Firmware, WAN-IP, IPv6-Präfix; Meldung bei schwachem Signal, Ausfall oder neuer IP. Ohne Passwort – nur was auch die Login-Seite zeigt
 - **UniFi** – UDM, UDM Pro/SE, UCG oder Cloud Key: alle Geräte mit Status, CPU, RAM, Firmware-Updates, Clients je Access Point und Switch, Internet-Durchsatz, Latenz, Anbieter, Clients nach Datenverkehr; Meldung, wenn ein Gerät ausfällt. Nur lesend, über den offiziellen API-Key
 - **Internet** – Online-Status, Latenz, Paketverlust, DNS, öffentliche IP, Ausfälle, Speedtest
 - **Speicher** – Array-Status, jede Platte (Temperatur, Fehler, Belegung), Live-Lese-/Schreibraten, Paritätsprüfung mit Restzeit
@@ -105,6 +106,7 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 | `NP_TARIFF_CATEGORY` | `H4` | ElCom-Verbrauchsprofil H1–H8 |
 | `NP_VAT` | `8.1` | MWST in %, wird auf den ElCom-Tarif aufgeschlagen |
 | `NP_CURRENCY` | – | Leer = CHF mit Gemeinde, sonst €; oder fest `CHF`/`EUR` |
+| `NP_MODEM_URL` | – | Sagemcom-Glasfasermodem, z. B. `http://192.168.1.1` (geht auch in der Oberfläche) |
 | `NP_UNIFI_URL` | – | Adresse der UniFi-Konsole, z. B. `https://192.168.1.1` (geht auch in der Oberfläche) |
 | `NP_UNIFI_KEY` | – | API-Key aus UniFi Network → Control Plane → Integrations |
 | `NP_UNIFI_SITE` | – | Site-Name, leer = die erste |
@@ -122,6 +124,12 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 | `NP_HISTORY_DAYS` | `7` | Aufbewahrung des Verlaufs |
 | `NP_INTERVAL` | `2` | Aktualisierung in Sekunden |
 | `NP_DEMO` | `0` | `1` = Demo-Daten (zum Ausprobieren ohne Unraid) |
+
+## Modem einbinden (Sagemcom, z. B. Fiber Box)
+
+In NAS Pulse unter **Einstellungen → Modem** die Adresse eintragen (meist `http://192.168.1.1`), **Verbindung testen**, **Speichern**. Die Werte erscheinen auf der Seite **Netzwerk**. NAS Pulse liest dafür über den eingebauten Gast-Zugang genau die Werte, die das Modem auf seiner Login-Seite allen zeigt; dein Modem-Passwort wird nicht gebraucht. Traffic, Laufzeit und angeschlossene Geräte gibt das Modem ohne Admin-Anmeldung nicht heraus.
+
+Empfangspegel: −8 bis −25 dBm ist gut, darunter wird es knapp, unter −27 dBm drohen Abbrüche.
 
 ## UniFi einbinden
 
