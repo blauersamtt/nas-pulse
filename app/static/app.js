@@ -210,7 +210,7 @@ const SERVERS = {
     const m = $('#srv-menu'); if (!m) return;
     const dot = (x) => `<span class="dot ${x.ok ? 'ok' : x.ok === false ? 'bad' : 'idle'}"></span>`;
     const row = (id, name, sub, x) => `<button type="button" role="menuitemradio" aria-checked="${S.server === id}" data-srv="${esc(id)}">${x ? dot(x) : '<span class="dot ok"></span>'}<span><b>${esc(name)}</b><small>${sub}</small></span>${S.server === id ? ico('check') : ''}</button>`;
-    m.innerHTML = row('', S.localName || 'Dieses NAS', 'hier installiert')
+    m.innerHTML = row('', S.localName || 'Dieser Server', 'hier installiert')
       + S.servers.map((x) => row(x.id, x.name, x.ok ? `${esc(x.url.replace(/^https?:\/\//, ''))}${x.latency_ms != null ? ` · ${n0(x.latency_ms)} ms` : ''}${x.version && x.version !== S.hubVersion ? ` · <span class="t-warn">v${esc(x.version)}</span>` : ''}` : `<span class="t-crit">${esc(x.error || 'wird geprüft…')}</span>`, x)).join('')
       + `<a href="#settings" data-srv-manage>${ico('plus')} Server ${S.servers.length ? 'verwalten' : 'hinzufügen'}</a>`;
   },
@@ -225,7 +225,7 @@ const SERVERS = {
     S.server = id; localStorage.setItem('np_server', id);
     if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
     S.snap = null; S.buf = []; S.allProcs = null; S.open = new Set();
-    $('#host-name').textContent = id ? (curServer()?.name || 'Server') : (S.localName || 'NAS');
+    $('#host-name').textContent = id ? (curServer()?.name || 'Server') : (S.localName || 'Server');
     $('#host-line').textContent = 'verbinde…'; $('#host-av').textContent = $('#host-name').textContent.slice(0, 2).toUpperCase();
     setHtml($('#alerts-top'), '');
     this.chrome(); this.menu();
@@ -249,7 +249,7 @@ const SRVSET = {
   async load() {
     const box = $('#page [data-slot="sg-servers"]'); if (!box) return;
     if (S.server) {
-      box.innerHTML = `<div class="muted small">Du siehst gerade <b>${esc(curServer()?.name || '')}</b>. Server verwaltest du auf dem NAS Pulse, bei dem du angemeldet bist: <button class="btn small" data-act="srv:home">zurück zu ${esc(S.localName || 'diesem NAS')}</button></div>`;
+      box.innerHTML = `<div class="muted small">Du siehst gerade <b>${esc(curServer()?.name || '')}</b>. Server verwaltest du auf dem NAS Pulse, bei dem du angemeldet bist: <button class="btn small" data-act="srv:home">zurück zu ${esc(S.localName || 'diesem Server')}</button></div>`;
       return;
     }
     await SERVERS.refresh();
@@ -260,7 +260,7 @@ const SRVSET = {
         <td class="small"><code>${esc(x.url)}</code></td>
         <td>${x.ok ? tag('verbunden', 'ok') + (x.latency_ms != null ? `<div class="muted small">${n0(x.latency_ms)} ms</div>` : '') : x.ok === false ? `${tag('Problem', 'crit')}<div class="muted small">${esc(x.error || '')}</div>` : tag('wird geprüft', 'info')}</td>
         <td class="r nowrap"><button class="btn xs" data-act="srv:edit" data-id="${esc(x.id)}">Ändern</button> <button class="btn xs icon ghost" data-act="srv:del" data-id="${esc(x.id)}" aria-label="Server entfernen" data-tip="Server entfernen">${ico('xc')}</button></td></tr>`).join('')}</tbody></table>`
-      : '<div class="muted small mb">Noch kein weiterer Server. Ein zweites NAS (z. B. offsite über Tailscale) braucht dort ebenfalls NAS Pulse – dann hier eintragen.</div>'}
+      : '<div class="muted small mb">Noch kein weiterer Server. Ein zweiter Server (z. B. offsite über Tailscale) braucht dort ebenfalls NAS Pulse – dann hier eintragen.</div>'}
       <div class="srvform"><h3>${e ? `„${esc(e.name)}“ ändern` : 'Server hinzufügen'}</h3>
         <label>Name <input type="text" id="srv-name" maxlength="40" placeholder="z. B. Offsite" value="${esc(e?.name || '')}"></label>
         <label>Adresse <input type="text" id="srv-url" placeholder="http://100.x.y.z:8765" value="${esc(e?.url || '')}" autocomplete="off" spellcheck="false"></label>
@@ -1141,7 +1141,7 @@ const UNIFI_SETUP = `<div class="panel mb"><h2>UniFi verbinden</h2>
   <ol class="steps"><li>In UniFi Network: <b>Einstellungen → Control Plane → Integrations</b>, dort <b>API-Key erstellen</b> und kopieren.</li>
   <li>In NAS Pulse unter <b>Einstellungen → UniFi</b> die Adresse der UDM eintragen (ihre eigene IP, z. B. <code>https://192.168.1.1</code> – steht ein Modem davor, oft eine andere) und den Schlüssel einfügen.</li>
   <li><b>Verbindung testen</b>, dann <b>Speichern</b>. Nach ein paar Sekunden erscheinen hier Geräte und Clients.</li></ol>
-  <div class="muted small mb">NAS Pulse liest nur – es ändert nichts an deinem Netz. Der Schlüssel bleibt auf dem NAS und wird nie an den Browser geschickt.</div>
+  <div class="muted small mb">NAS Pulse liest nur – es ändert nichts an deinem Netz. Der Schlüssel bleibt auf dem Server und wird nie an den Browser geschickt.</div>
   <a class="btn small primary" href="#settings" data-act="ui:unifi-setup">${ico('settings')} Zu den Einstellungen</a></div>`;
 PAGES.unifi = {
   title: 'UniFi-Netz',
@@ -1565,7 +1565,7 @@ const SETTINGS = {
 PAGES.settings = {
   title: 'Einstellungen',
   sub: 'Alles, was sonst im Unraid-Template steht – hier geändert gilt es sofort.',
-  mount: () => `<div class="panel mb" id="srv-panel"><h2>Server ${info('Weitere Server mit NAS Pulse einbinden, z. B. ein Offsite-NAS über Tailscale. Umschalten oben links beim Namen.')}</h2><div data-slot="sg-servers"><div class="empty">lade…</div></div></div>
+  mount: () => `<div class="panel mb" id="srv-panel"><h2>Server ${info('Weitere Server mit NAS Pulse einbinden, z. B. einen Offsite-Server über Tailscale. Umschalten oben links beim Namen.')}</h2><div data-slot="sg-servers"><div class="empty">lade…</div></div></div>
     <div class="panel mb"><div class="panel-h">Strompreis ${info('Schweiz: Tarif deiner Gemeinde automatisch von der ElCom. Sonst gilt der feste Preis.')}<span class="right" data-slot="ttag"></span></div>
       <div data-slot="tariff" class="t-box"><div class="empty">lade…</div></div><div class="sdiv"></div><div data-slot="sg-strom"></div></div>
     <div class="panel mb"><h2>Modem ${info('Sagemcom-Glasfasermodem (z. B. Fiber Box): Signalpegel, Temperatur und WAN-IP auf der Seite „Netzwerk“.')}</h2><div data-slot="sg-modem"><div class="empty">lade…</div></div></div>
@@ -1774,7 +1774,7 @@ PAGES.history = {
       <figure class="hchart"><figcaption><b>Auslastung</b>${legend([['CPU', COL.cpu], ['IO-Wait', COL.io], ['RAM', COL.mem]])}</figcaption><canvas class="chart" id="ch-h-cpu"></canvas></figure>
       <figure class="hchart"><figcaption><b>CPU-Temperatur</b>${legend([['Durchschnitt', COL.temp], ['Spitze', COL.temp2]])}</figcaption><canvas class="chart" id="ch-h-temp"></canvas></figure>
       <figure class="hchart"><figcaption><b>Stromverbrauch</b>${legend([['Prozessor', COL.pkg], ['Gesamt (gemessen)', COL.ups]])}</figcaption><canvas class="chart" id="ch-h-pw"></canvas></figure>
-      <figure class="hchart"><figcaption><b>Netzwerk (NAS)</b>${legend([['Empfangen', COL.rx], ['Gesendet', COL.tx]])}</figcaption><canvas class="chart" id="ch-h-net"></canvas></figure>
+      <figure class="hchart"><figcaption><b>Netzwerk (Server)</b>${legend([['Empfangen', COL.rx], ['Gesendet', COL.tx]])}</figcaption><canvas class="chart" id="ch-h-net"></canvas></figure>
       <figure class="hchart"><figcaption><b>Internet-Latenz</b>${legend([['Ping in ms', COL.lat]])}</figcaption><canvas class="chart" id="ch-h-inet"></canvas></figure>
       <figure class="hchart"><figcaption><b>CPU je Verbraucher</b><span data-slot="hgl"></span></figcaption><canvas class="chart" id="ch-h-grp"></canvas></figure>
     </div></div>
@@ -2232,8 +2232,8 @@ function onSeg(name, v) {
 
 function updateChrome(s) {
   const h = s.host || {};
-  $('#host-name').textContent = h.name || 'NAS';
-  $('#host-av').textContent = (h.name || 'NAS').slice(0, 2).toUpperCase();
+  $('#host-name').textContent = h.name || 'Server';
+  $('#host-av').textContent = (h.name || 'Server').slice(0, 2).toUpperCase();
   $('#host-line').textContent = [h.unraid ? 'Unraid ' + h.unraid : null, h.cpu_model?.replace(/\(R\)|\(TM\)|12th Gen |CPU /g, '').replace(/\s+/g, ' '), h.boot_ts ? 'läuft seit ' + fmtDur(now() - h.boot_ts) : null, s.nprocs + ' Prozesse'].filter(Boolean).join(' · ');
   $('#demo-banner').classList.toggle('hidden', !s.demo);
   setHtml($('#alerts-top'), (s.alerts || []).map((a) => { const l = a.level === 'crit' ? 'crit' : a.level === 'warn' ? 'warn' : 'info'; return `<span class="tag ${l}">${ico(SEV_IC[l])}${esc(a.title)}</span>`; }).join(''));

@@ -414,7 +414,7 @@ _UDEV = [  # Name, Modell, Art, IP, Firmware, Update?, Grund-CPU, RAM
     ("AP Obergeschoss", "U6-Pro", "ap", "192.168.1.31", "6.6.77", False, 11, 49),
     ("AP Garten", "U6-Mesh", "ap", "192.168.1.32", "6.6.65", True, 0, 0),
 ]
-_UCL = [("Fernseher Wohnzimmer", "WIRELESS", 4.1e6), ("NAS (Tower)", "WIRED", 2.6e6), ("Laptop", "WIRELESS", 1.1e6),
+_UCL = [("Fernseher Wohnzimmer", "WIRELESS", 4.1e6), ("Server (Tower)", "WIRED", 2.6e6), ("Laptop", "WIRELESS", 1.1e6),
         ("iPhone", "WIRELESS", 3.2e5), ("Spielkonsole", "WIRED", 2.4e5), ("Pixel 9", "WIRELESS", 1.4e5),
         ("Drucker", "WIRELESS", 0), ("Home Assistant", "WIRED", 6.0e4), ("Saugroboter", "WIRELESS", 2.0e3), ("Sonos Küche", "WIRELESS", 1.2e4)]
 

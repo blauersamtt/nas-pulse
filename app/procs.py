@@ -72,7 +72,7 @@ RULES = [
        tip="Normal beim Kopieren. Ohne bewusste Übertragung: Indexdienste/Thumbnail-Erzeugung auf den Clients prüfen."),
     _r(name=r"^nfsd", cat="io", title="Dateiübertragung über NFS", detail="Ein NFS-Client liest oder schreibt."),
     _r(name=r"^rsync$", cat="io", title="rsync synchronisiert Dateien",
-       detail="Backup oder Kopierauftrag (z. B. Skript, Backup-Container, anderes NAS).",
+       detail="Backup oder Kopierauftrag (z. B. Skript, Backup-Container, anderer Server).",
        tip="Mit 'Drosseln' wird rsync auf niedrigste CPU- und IO-Priorität gesetzt, ohne es abzubrechen."),
     _r(name=r"^rclone$", cat="io", title="rclone synchronisiert mit Cloud/Remote", detail="Upload/Download zu einem Cloud-Speicher.",
        tip="--bwlimit und --transfers in der rclone-Konfiguration senken."),

@@ -144,7 +144,7 @@ fi
 # ---------------------------------------------------------------- Ausgabe
 LAN=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1 || true)
 TS=$(tailscale ip -4 2>/dev/null | head -1 || true)
-HOST=$(hostname 2>/dev/null || echo NAS)
+HOST=$(hostname 2>/dev/null || echo Server)
 URL="http://${TS:-${LAN:-127.0.0.1}}:$PORT"
 JSON=$(printf '{"u":"%s","k":"%s","n":"%s"}' "$URL" "$KEY" "$HOST")
 CODE="npkc_$(printf '%s' "$JSON" | base64 | tr -d '\n=' | tr '+/' '-_')"
@@ -157,7 +157,7 @@ if [ -s "$DATA/initial_password.txt" ]; then
 fi
 if [ -z "$TS" ]; then echo "  Hinweis: Tailscale läuft hier nicht (Plugin „Tailscale“ aus den Apps). Der Code enthält deshalb die Heimnetz-Adresse."; fi
 echo
-echo "  Verbindungscode – im Haupt-NAS unter Einstellungen → Server einfügen:"
+echo "  Verbindungscode – im Haupt-Server unter Einstellungen → Server einfügen:"
 echo
 printf '  \033[1m%s\033[0m\n' "$CODE"
 echo

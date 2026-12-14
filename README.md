@@ -12,7 +12,7 @@ Monitoring-Container für Unraid. Eine Weboberfläche, die zeigt:
 - **Strom** – CPU-Paket per Intel RAPL, Gesamtverbrauch über USV (apcupsd oder NUT) oder CPU + eingestellter Rest, Kosten heute/Woche/Monat/Jahr mit Hochrechnung, *geschätzter* Verbrauch pro Container/Dienst
 - **Temperaturen & Lüfter** – alle Sensoren (coretemp, NVMe, Mainboard, GPU), Plattentemperaturen aus Unraid
 - **Netzwerk** – jede Schnittstelle mit Auslastung, wer verbunden ist (SMB/NFS/SSH), offene Ports, Traffic je Container
-- **Mehrere Server** – weitere NAS (z. B. offsite über Tailscale) einbinden und oben links beim Namen umschalten; Warnung, wenn einer nicht mehr antwortet
+- **Mehrere Server** – weitere Server (z. B. offsite über Tailscale) einbinden und oben links beim Namen umschalten; Warnung, wenn einer nicht mehr antwortet
 - **Lüfter & Regeln** – Drehzahlen mit Verlauf; Lüfter nach Plattentemperatur steuern (Kurve oder fester Wert), Lüfter ausmessen; eigene Wenn-dann-sonst-Regeln, die auch Nachrichten senden oder Container pausieren. Mit Notbremse und Rückgabe ans BIOS
 - **Plattengesundheit** – SMART-Werte (wiederzugewiesene, schwebende, unlesbare Sektoren, CRC, SSD-Abnutzung) mit Warnung, sobald eine Platte schlechter wird; liest Unraids eigene Prüfung, weckt keine Platte
 - **Speicher-Prognose** – Zuwachs pro Monat und „voll in ca. …“ für Array und Pools, aus dem Belegungsverlauf
@@ -46,7 +46,7 @@ Im Unraid-Terminal (oben rechts `>_`):
 bash <(wget -qO- https://raw.githubusercontent.com/blauersamtt/nas-pulse/main/unraid/install.sh)
 ```
 
-Legt den Container genau wie das Template an (mit Eintrag unter *Docker → Edit* und Updates wie gewohnt), übernimmt die Zeitzone von Unraid, schaltet die Lüftersteuerung frei und zeigt am Ende Adresse, Passwort und einen **Verbindungscode** für ein zweites NAS. Ist NAS Pulse schon installiert, zeigt der Befehl nur den Code und schaltet auf Wunsch die Lüftersteuerung frei. Optionen: `--nur-lesen` (Lüfter nicht steuern), `--port 8766`.
+Legt den Container genau wie das Template an (mit Eintrag unter *Docker → Edit* und Updates wie gewohnt), übernimmt die Zeitzone von Unraid, schaltet die Lüftersteuerung frei und zeigt am Ende Adresse, Passwort und einen **Verbindungscode** für einen zweiten Server. Ist NAS Pulse schon installiert, zeigt der Befehl nur den Code und schaltet auf Wunsch die Lüftersteuerung frei. Optionen: `--nur-lesen` (Lüfter nicht steuern), `--port 8766`.
 
 ### Oder von Hand: 1. Template holen
 
@@ -147,7 +147,7 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 | `NP_INTERVAL` | `2` | Aktualisierung in Sekunden |
 | `NP_DEMO` | `0` | `1` = Demo-Daten (zum Ausprobieren ohne Unraid) |
 
-## Mehrere Server (z. B. Offsite-NAS über Tailscale)
+## Mehrere Server (z. B. Offsite-Server über Tailscale)
 
 Auf jedem Server läuft ein eigenes NAS Pulse. Eines davon ist die Hauptinstanz, über die du alle anschaust:
 
@@ -174,7 +174,7 @@ Sicherheitsnetz: Ab der Alarmgrenze (Einstellungen → Alarme) laufen alle geste
 Unter **Speicher → Backups → Einrichten** steht eine geheime Adresse. Jedes Backup ruft sie nach dem Lauf auf, `NAME` ersetzt du durch einen eigenen Namen:
 
 ```sh
-curl -fsS -m 10 "http://NAS:8765/api/hb/GEHEIM/appdata"
+curl -fsS -m 10 "http://SERVER:8765/api/hb/GEHEIM/appdata"
 ```
 
 - **User Scripts**: die Zeile ans Ende des Backup-Skripts.
@@ -185,7 +185,7 @@ curl -fsS -m 10 "http://NAS:8765/api/hb/GEHEIM/appdata"
 
 ## Messsteckdose (Shelly / Tasmota)
 
-Ohne USV misst NAS Pulse nur den Prozessor. Hängt das NAS an einer Shelly- oder Tasmota-Steckdose, unter **Einstellungen → Strom → Messsteckdose** ihre Adresse eintragen (z. B. `http://192.168.1.50`), **Steckdose testen**, **Speichern**. Die Steckdose darf für das lokale Netz kein Passwort verlangen. Eine USV hat Vorrang.
+Ohne USV misst NAS Pulse nur den Prozessor. Hängt der Server an einer Shelly- oder Tasmota-Steckdose, unter **Einstellungen → Strom → Messsteckdose** ihre Adresse eintragen (z. B. `http://192.168.1.50`), **Steckdose testen**, **Speichern**. Die Steckdose darf für das lokale Netz kein Passwort verlangen. Eine USV hat Vorrang.
 
 ## Modem einbinden (Sagemcom, z. B. Fiber Box)
 

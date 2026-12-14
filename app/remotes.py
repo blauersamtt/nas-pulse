@@ -1,7 +1,7 @@
 # NAS Pulse – Monitor für Unraid
 # Copyright (C) 2026 zerokool
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Mehrere Server: dieses NAS Pulse bindet weitere NAS-Pulse-Instanzen ein (z. B. ein Offsite-NAS über Tailscale).
+"""Mehrere Server: dieses NAS Pulse bindet weitere NAS-Pulse-Instanzen ein (z. B. ein Offsite-Server über Tailscale).
 
 Jede Instanz hat einen eigenen Zugangsschlüssel („link_key“). Die Hauptinstanz kennt Adresse und Schlüssel der anderen,
 leitet API-Aufrufe und Live-Daten weiter und warnt, wenn ein Server nicht mehr erreichbar ist. Der Browser braucht
