@@ -106,7 +106,10 @@ class Demo:
 
     # ------------------------------------------------------------------ Hilfen
     def host(self) -> dict:
-        return {"name": os.environ.get("NP_DEMO_NAME", "Tower"), "unraid": "7.0.1", "kernel": "6.6.78-Unraid", "cpu_model": "12th Gen Intel(R) Core(TM) i9-12900K",
+        if os.environ.get("NP_DEMO_KIND") == "linux":
+            return {"name": os.environ.get("NP_DEMO_NAME", "homeserver"), "unraid": None, "kind": "linux", "os": "Debian GNU/Linux 12 (bookworm)",
+                    "kernel": "6.1.0-28-amd64", "cpu_model": "Intel(R) Core(TM) i5-12500", "boot_ts": time.time() - 86400 * 9, "rapl": True}
+        return {"name": os.environ.get("NP_DEMO_NAME", "Tower"), "unraid": "7.0.1", "kind": "unraid", "kernel": "6.6.78-Unraid", "cpu_model": "12th Gen Intel(R) Core(TM) i9-12900K",
                 "boot_ts": T0 - 86400 * 12.4, "rapl": True}
 
     @staticmethod
@@ -329,6 +332,7 @@ class Demo:
                     {"name": "flash", "device": "sda", "id": "SanDisk_Cruzer_Fit", "type": "Flash", "status": "DISK_OK", "color": "green-on",
                      "temp": None, "spun_down": False, "errors": 0, "size": 32 * 10**9, "free": 30 * 10**9, "rotational": False, "fs": "vfat"},
                 ]},
+            **({"unraid": self.linux_storage()} if os.environ.get("NP_DEMO_KIND") == "linux" else {}),
             "connections": {
                 "listen": [{"proto": "tcp", "port": p, "ip": "0.0.0.0", "pid": 100 + p, "proc": n} for p, n in
                            [(22, "sshd"), (80, "nginx"), (111, "rpcbind"), (443, "nginx"), (445, "smbd"), (3306, "docker-proxy"),
@@ -339,6 +343,25 @@ class Demo:
                 "top_remote": [{"ip": "192.168.1.23", "conns": 14}, {"ip": "192.168.1.31", "conns": 9}, {"ip": "84.112.7.19", "conns": 3}],
             },
         }
+
+    @staticmethod
+    def linux_storage() -> dict:
+        def disk(n, i, t, tmp, sz, rot):
+            return {"name": n, "device": n, "id": i, "type": t, "status": "DISK_OK", "color": None, "temp": tmp,
+                    "spun_down": False, "errors": 0, "size": sz, "free": None, "rotational": rot, "fs": None}
+
+        def vol(k, n, fs, src, sz, used):
+            return {"key": k, "name": n, "fs": fs, "source": src, "size": sz, "used": used, "free": sz - used, "network": False}
+        return {"kind": "linux", "name": "homeserver", "version": None, "os": "Debian GNU/Linux 12 (bookworm)", "array_state": None, "fs_state": None,
+                "num_disabled": 0, "num_invalid": 0, "num_missing": 0,
+                "parity": {"active": False, "paused": False, "action": "", "label": None, "pct": None, "speed_bps": None, "eta_s": None,
+                           "errors": None, "last_check_ts": None, "last_errors": 0, "last_exit": None},
+                "devices": [disk("nvme0n1", "Samsung_SSD_980_1TB_S64ANX0T", "NVMe", 41.0, 10**12, False),
+                            disk("sda", "WDC_WD80EFZZ-68BTXN0_WD-CA1B2C3D", "HDD", 38.0, 8 * 10**12, True),
+                            disk("sdb", "WDC_WD80EFZZ-68BTXN0_WD-CA4E5F6G", "HDD", 39.0, 8 * 10**12, True)],
+                "volumes": [vol("root", "/", "ext4", "/dev/nvme0n1p2", 980 * 10**9, 212 * 10**9),
+                            vol("srv_daten", "/srv/daten", "btrfs", "/dev/sda", 8 * 10**12, int(5.1 * 10**12))],
+                "rootfs": True, "ts": time.time()}
 
     def internet(self) -> dict:
         lat = round(_w(13, 3, 30, 2), 1)

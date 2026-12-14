@@ -200,8 +200,11 @@ class DiskWatch:
 
     # ------------------------------------------------------------ Speicher-Prognose
     @staticmethod
-    def volumes(devices: list[dict]) -> list[tuple[str, str, int, int]]:
-        """(Schlüssel, Name, belegt, Grösse): Array als Summe der Datenplatten, Pools einzeln."""
+    def volumes(devices: list[dict], storage: dict | None = None) -> list[tuple[str, str, int, int]]:
+        """(Schlüssel, Name, belegt, Grösse): Array als Summe der Datenplatten, Pools einzeln.
+        Andere Linux-Server: die lokalen Dateisysteme aus hoststore.list_volumes()."""
+        if (storage or {}).get("kind") == "linux":
+            return [(v["key"], v["name"], v["used"], v["size"]) for v in storage.get("volumes") or [] if not v.get("network")]
         out, au, asz = [], 0, 0
         for d in devices:
             if not d.get("size"):
@@ -215,9 +218,9 @@ class DiskWatch:
             out.insert(0, ("array", "Array", au, asz))
         return out
 
-    def _capacity(self, devices: list[dict]) -> None:
+    def _capacity(self, devices: list[dict], storage: dict | None = None) -> None:
         now = time.time()
-        vols = self.volumes(devices)
+        vols = self.volumes(devices, storage)
         if now - self._t_cap >= 600:  # Belegung alle 10 min merken; die Stundenwerte bleiben 5 Jahre
             self._t_cap = now
             vals = {}
@@ -252,10 +255,12 @@ class DiskWatch:
     # ------------------------------------------------------------ Takt
     def update(self, unraid: dict | None, snap: dict) -> None:
         devices = (unraid or {}).get("devices") or []
-        if not devices:
+        linux = (unraid or {}).get("kind") == "linux"
+        if not devices and not (linux and unraid.get("volumes")):
             return
-        self._sleep(devices, snap)
-        self._capacity(devices)
+        if not linux:  # ob eine Platte schläft, weiss nur Unraid, ohne sie anzufassen
+            self._sleep(devices, snap)
+        self._capacity(devices, unraid)
         if time.time() - self._t_smart >= 300:
             self._t_smart = time.time()
             try:
@@ -265,5 +270,7 @@ class DiskWatch:
 
     @staticmethod
     def history_values(unraid: dict | None) -> dict:
+        if (unraid or {}).get("kind") == "linux":
+            return {}
         return {f"disk_sleep:{d['name']}": 1 if d.get("spun_down") else 0
                 for d in (unraid or {}).get("devices") or [] if d.get("rotational") and d.get("type") != "Flash"}

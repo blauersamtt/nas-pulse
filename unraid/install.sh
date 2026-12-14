@@ -1,17 +1,19 @@
 #!/bin/bash
-# NAS Pulse – Einrichtung auf Unraid ohne Klicken
+# NAS Pulse – Einrichtung mit einem Befehl, auf Unraid und anderen Linux-Servern mit Docker
 # Copyright (C) 2026 zerokool – SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Im Unraid-Terminal (oben rechts >_):
+# Unraid: im Terminal (oben rechts >_).  Andere Linux-Server: als root bzw. mit sudo.
 #   bash <(wget -qO- https://raw.githubusercontent.com/blauersamtt/nas-pulse/main/unraid/install.sh)
 #
-# - Neu: legt den Container genau wie das Template an (mit Eintrag unter Docker → Edit und Updates wie gewohnt),
+# - Unraid neu: legt den Container genau wie das Template an (mit Eintrag unter Docker → Edit und Updates wie gewohnt),
 #   Lüftersteuerung frei (sys = Read/Write), Zeitzone von Unraid, zufälliges Passwort.
+# - Linux neu: Container "nas-pulse" mit Daten unter /opt/nas-pulse, Zeitzone des Servers, Lüftersteuerung frei.
 # - Schon installiert: schaltet auf Wunsch die Lüftersteuerung frei (Container wird neu erstellt, Daten bleiben).
 # - Immer: zeigt Adresse, Passwort (falls erzeugt) und einen Verbindungscode für ein anderes NAS Pulse.
 #
 # Optionen:  --nur-lesen   Lüfter nur anzeigen, nicht steuern (sys = Read-only)
 #            --port N      anderer Port als 8765 (nur bei Neuinstallation)
+#            --smart       (nur Linux) Zugriff auf die Platten für SMART-Werte (Container läuft privilegiert)
 #            --ja          nicht nachfragen
 set -euo pipefail
 
@@ -19,15 +21,17 @@ RAW="${NP_RAW:-https://raw.githubusercontent.com/blauersamtt/nas-pulse/main}"
 TPL_DIR="${NP_TPL_DIR:-/boot/config/plugins/dockerMan/templates-user}"
 IDENT="${NP_IDENT:-/boot/config/ident.cfg}"
 DRY="${NP_DRY:-}"          # nur zum Testen: nichts ausführen, docker-Befehl anzeigen
-NAME=NAS-Pulse
+IMAGE="${NP_IMAGE:-ghcr.io/blauersamtt/nas-pulse:latest}"
 SYSMODE=rw
 PORT=8765
 YES=""
+SMART=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --nur-lesen|--readonly) SYSMODE=ro ;;
     --port) PORT="${2:-}"; shift ;;
+    --smart) SMART=1 ;;
     --ja|--yes|-y) YES=1 ;;
     *) echo "Unbekannte Option: $1" >&2; exit 2 ;;
   esac
@@ -43,9 +47,20 @@ run()  { if [ -n "$DRY" ]; then { printf '  [Test] '; printf '%q ' "$@"; echo; }
 fetch(){ wget -qO "$2" "$1" 2>/dev/null || curl -fsSL -o "$2" "$1"; }
 xmlval(){ sed 's/&amp;/\&/g; s/&lt;/</g; s/&gt;/>/g; s/&quot;/"/g; s/&apos;/'"'"'/g'; }
 
+# Unraid oder anderes Linux?
+if [ -n "${NP_PLATFORM:-}" ]; then PLATFORM=$NP_PLATFORM
+elif [ -d /boot/config/plugins/dockerMan ]; then PLATFORM=unraid
+else PLATFORM=linux; fi
+if [ "$PLATFORM" = unraid ]; then NAME=NAS-Pulse; else NAME=nas-pulse; fi
+
 if [ -z "$DRY" ]; then
-  [ -d /boot/config/plugins/dockerMan ] || die "Das ist kein Unraid-Server."
-  command -v docker >/dev/null && docker info >/dev/null 2>&1 || die "Docker läuft nicht – unter Einstellungen → Docker einschalten."
+  if [ "$PLATFORM" = unraid ]; then
+    command -v docker >/dev/null && docker info >/dev/null 2>&1 || die "Docker läuft nicht – unter Einstellungen → Docker einschalten."
+  else
+    [ "$(uname -s)" = Linux ] || die "NAS Pulse braucht einen Linux-Server."
+    command -v docker >/dev/null || die "Docker fehlt – Anleitung: https://docs.docker.com/engine/install/"
+    docker info >/dev/null 2>&1 || die "Kein Zugriff auf Docker – mit sudo ausführen (oder läuft der Docker-Dienst nicht?)."
+  fi
 fi
 
 exists() { [ -z "$DRY" ] && docker inspect "$NAME" >/dev/null 2>&1; }
@@ -78,6 +93,22 @@ create_from() {   # $1 = Template-Datei
     "${args[@]}" "$repo" >/dev/null
 }
 
+# ---------------------------------------------------------------- Linux: Container direkt anlegen
+host_tz() {
+  { timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null \
+    || readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##'; } | head -1
+}
+linux_run() {
+  local -a ex=()
+  if [ -n "$SMART" ]; then ex+=(--privileged); fi
+  if [ -n "$TZV" ]; then ex+=(-e "TZ=$TZV"); fi
+  run docker pull "$IMAGE" >/dev/null
+  run docker run -d --name "$NAME" --restart unless-stopped --net=host --pid=host --cap-add SYS_PTRACE \
+    -l ch.zerokool.nas-pulse.installer=1 "${ex[@]}" -e "NP_PORT=$PORT" \
+    -v "$DATA:/config" -v /var/run/docker.sock:/var/run/docker.sock -v "/sys:/host/sys:$SYSMODE" \
+    -v /:/host/root:ro,rslave -v /var/log:/host/log:ro "$IMAGE" >/dev/null
+}
+
 datadir_of() {   # appdata-Pfad aus Template
   sed -n 's/.*Target="\/config".*>\([^<]*\)<\/Config>.*/\1/p' "$1" | head -1
 }
@@ -89,7 +120,36 @@ if exists; then
   PORT=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME" | sed -n 's/^NP_PORT=//p' | head -1)
   PORT=${PORT:-8765}
   SYSRW=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/host/sys"}}{{.RW}}{{end}}{{end}}' "$NAME")
-  if [ "$SYSMODE" = rw ] && [ "$SYSRW" != true ]; then
+  MINE=$(docker inspect -f '{{index .Config.Labels "ch.zerokool.nas-pulse.installer"}}' "$NAME" 2>/dev/null || true)
+  if [ "$PLATFORM" = linux ] && [ "$MINE" != 1 ]; then
+    # von Hand bzw. mit docker compose angelegt: nichts anfassen
+    if [ "$SYSMODE" = rw ] && [ "$SYSRW" != true ]; then
+      echo "  Lüftersteuerung ist aus. In der docker-compose.yml bei /sys:/host/sys das :ro weglassen und docker compose up -d."
+    fi
+    echo "  Update: docker compose pull && docker compose up -d"
+  elif [ "$PLATFORM" = linux ]; then
+    RE=""
+    PRIV=$(docker inspect -f '{{.HostConfig.Privileged}}' "$NAME")
+    if [ "$SYSRW" != true ]; then
+      if [ "$SYSMODE" = rw ] && ask "  Lüftersteuerung freischalten? Der Container wird dafür neu erstellt – Einstellungen und Verlauf bleiben."; then RE=1; else SYSMODE=ro; fi
+    fi
+    if [ -n "$SMART" ] && [ "$PRIV" != true ]; then RE=1; fi
+    if [ "$PRIV" = true ]; then SMART=1; fi
+    say "Nach einer neuen Version schauen"
+    run docker pull "$IMAGE" >/dev/null
+    if [ "$(docker inspect -f '{{.Image}}' "$NAME")" != "$(docker image inspect -f '{{.Id}}' "$IMAGE")" ]; then
+      if ask "  Neue Version geladen – Container jetzt damit neu erstellen? Einstellungen und Verlauf bleiben."; then RE=1; fi
+    else
+      ok "Schon die neueste Version"
+    fi
+    if [ -n "$RE" ]; then
+      TZV=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME" | sed -n 's/^TZ=//p' | head -1)
+      run docker stop "$NAME" >/dev/null
+      run docker rm "$NAME" >/dev/null
+      linux_run
+      ok "Container neu erstellt – Lüftersteuerung $([ "$SYSMODE" = rw ] && echo frei || echo 'nur lesen'), SMART $([ -n "$SMART" ] && echo an || echo aus)"
+    fi
+  elif [ "$SYSMODE" = rw ] && [ "$SYSRW" != true ]; then
     if [ ! -f "$TPL" ]; then
       echo "  Lüftersteuerung ist aus. Den Container hat nicht Unraids Docker-Seite angelegt – bitte dort unter Edit → sys → Read/Write umstellen."
     elif ask "  Lüftersteuerung freischalten? Der Container wird dafür neu erstellt – Einstellungen und Verlauf bleiben."; then
@@ -103,6 +163,16 @@ if exists; then
   else
     ok "Lüftersteuerung: $([ "$SYSRW" = true ] && echo frei || echo 'nur lesen')"
   fi
+elif [ "$PLATFORM" = linux ]; then
+  say "1/3  Vorbereiten"
+  DATA=${NP_DATA_OVERRIDE:-${DATA:-/opt/nas-pulse}}
+  TZV=$(host_tz || true)
+  mkdir -p "$DATA"
+  ok "Daten unter $DATA, Zeitzone ${TZV:-Standard}"
+  say "2/3  Container anlegen (Image wird geladen, dauert beim ersten Mal etwas)"
+  linux_run
+  ok "Container läuft – Lüftersteuerung $([ "$SYSMODE" = rw ] && echo frei || echo 'nur lesen'), SMART $([ -n "$SMART" ] && echo an || echo 'aus (mit --smart einschalten)')"
+  echo "  Update später: denselben Befehl nochmals ausführen – er lädt die neue Version und erstellt den Container neu."
 else
   say "1/3  Template holen"
   tmp=$(mktemp)
@@ -138,7 +208,8 @@ KEY=$(tr -d '\r\n' < "$KF")
 # ---------------------------------------------------------------- Warten, bis es antwortet
 if [ -z "$DRY" ]; then
   for _ in $(seq 1 90); do curl -fs -m 2 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1 && break; sleep 1; done
-  curl -fs -m 2 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1 || echo "  (NAS Pulse startet noch – Log unter Docker → $NAME → Logs)"
+  if [ "$PLATFORM" = unraid ]; then LOGS="Docker → $NAME → Logs"; else LOGS="docker logs $NAME"; fi
+  curl -fs -m 2 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1 || echo "  (NAS Pulse startet noch – Log: $LOGS)"
 fi
 
 # ---------------------------------------------------------------- Ausgabe
@@ -155,7 +226,10 @@ if [ -n "$TS" ]; then echo "  Über Tailscale: http://$TS:$PORT"; fi
 if [ -s "$DATA/initial_password.txt" ]; then
   echo "  Passwort:       $(tr -d '\r\n' < "$DATA/initial_password.txt")   (in NAS Pulse unter Einstellungen → Anmeldung änderbar)"
 fi
-if [ -z "$TS" ]; then echo "  Hinweis: Tailscale läuft hier nicht (Plugin „Tailscale“ aus den Apps). Der Code enthält deshalb die Heimnetz-Adresse."; fi
+if [ -z "$TS" ]; then
+  if [ "$PLATFORM" = unraid ]; then W="Plugin „Tailscale“ aus den Apps"; else W="tailscale.com/download"; fi
+  echo "  Hinweis: Tailscale läuft hier nicht ($W). Der Code enthält deshalb die Heimnetz-Adresse."
+fi
 echo
 echo "  Verbindungscode – im Haupt-Server unter Einstellungen → Server einfügen:"
 echo

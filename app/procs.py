@@ -13,6 +13,7 @@ from collections import deque
 
 import psutil
 
+from .hoststore import host_kind
 from .util import Rate, read
 
 CID_RX = re.compile(r"([0-9a-f]{64})")
@@ -316,7 +317,7 @@ class ProcCollector:
             g = groups.get((kind, gid))
             if not g:
                 name = self.container_names.get(gid, gid[:12]) if kind == "container" else gid
-                if kind == "system" and gid in ("emhttpd", "nginx", "php-fpm"):
+                if kind == "system" and gid in ("emhttpd", "nginx", "php-fpm") and host_kind() == "unraid":
                     name = "Unraid WebGUI"
                 g = groups[(kind, gid)] = {"key": f"{kind}:{gid}", "kind": kind, "id": gid, "name": name, "cpu_raw": 0.0, "mem": 0,
                                            "read_bps": 0, "write_bps": 0, "nprocs": 0, "procs": [], "explanations": [], "gpu": False}

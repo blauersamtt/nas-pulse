@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 
 from . import security
+from .hoststore import collect_storage, host_kind, os_name, smart_linux
 from .collectors import (CpuCollector, DiskIoCollector, InternetMonitor, NetCollector, PowerCollector, collect_connections,
                          collect_gpus, collect_memory, collect_sensors, collect_unraid, collect_ups)
 from .config import FIELD, S, mask
@@ -43,7 +44,7 @@ from .rules import RuleEngine, metric_list, metrics as rule_metrics, validate as
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.6.3"
+VERSION = "1.7.0"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -91,7 +92,8 @@ class Engine:
         self.plug.on_event = self.event
         self.backups = Backups()
         self.backups.on_event = self.event
-        self.diskwatch = DiskWatch(self.store, smart_reader=self.demo.smart if self.demo else None)
+        self.diskwatch = DiskWatch(self.store, smart_reader=self.demo.smart if self.demo else
+                                   None if host_kind() == "unraid" else smart_linux)
         self.diskwatch.on_event = self.event
         if self.demo and not self.diskwatch.wakes:
             self.diskwatch.wakes.extend(self.demo.wakes())
@@ -206,7 +208,7 @@ class Engine:
         if self.demo:
             return self.demo.slow()
         pid_names = dict(self.procs.pid_names)
-        return {"ups": collect_ups(), "gpus": collect_gpus(), "unraid": collect_unraid(),
+        return {"ups": collect_ups(), "gpus": collect_gpus(), "unraid": collect_storage(),
                 "connections": collect_connections(pid_names)}
 
     async def slow_loop(self) -> None:
@@ -309,7 +311,7 @@ class Engine:
         ifaces = raw["ifaces"]
         unraid = self.slow.get("unraid")
         diskio = raw["diskio"]
-        if unraid:
+        if unraid and unraid.get("kind") != "linux":
             dev2name = {d["device"]: d["name"] for d in unraid["devices"] if d.get("device")}
             for d in diskio:
                 d["label"] = dev2name.get(d["name"])
@@ -353,7 +355,9 @@ class Engine:
     def host_info(self, unraid: dict | None, cpu: dict) -> dict:
         if self.demo:
             return self.demo.host()
-        return {"name": (unraid or {}).get("name") or socket.gethostname(), "unraid": (unraid or {}).get("version"),
+        kind = (unraid or {}).get("kind") or host_kind()
+        return {"name": (unraid or {}).get("name") or socket.gethostname(), "unraid": (unraid or {}).get("version") if kind == "unraid" else None,
+                "kind": kind, "os": None if kind == "unraid" else os_name(),
                 "kernel": platform.release(), "cpu_model": self.cpu.model, "boot_ts": psutil.boot_time(),
                 "rapl": self.power.readable and self.power.zones != []}
 

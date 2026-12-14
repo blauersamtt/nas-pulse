@@ -1,26 +1,31 @@
-# Alternative zum Unraid-Template (z. B. mit dem Plugin "Docker Compose Manager").
+# NAS Pulse auf einem Linux-Server mit Docker – Debian, Ubuntu, Proxmox, OpenMediaVault, TrueNAS SCALE …
+#   docker compose up -d        → http://SERVER:8765
+# Unraid: lieber den Ein-Befehl-Installer nehmen (README) – er richtet auch Array, Parität und SMART ein.
 services:
   nas-pulse:
     image: ghcr.io/blauersamtt/nas-pulse:latest
-    # build: .               # oder selbst bauen statt herunterladen
+    # build: .                  # oder selbst bauen statt herunterladen
     container_name: nas-pulse
     restart: unless-stopped
-    network_mode: host        # echte Netzwerk-Schnittstellen, Ports & USV (apcupsd auf 127.0.0.1)
-    pid: host                 # sieht alle Prozesse des Servers -> "wer verbraucht was"
+    network_mode: host          # echte Netzwerk-Schnittstellen, Ports & USV (apcupsd/NUT auf 127.0.0.1)
+    pid: host                   # sieht alle Prozesse des Servers -> "wer verbraucht was"
     cap_add:
-      - SYS_PTRACE            # Lese-/Schreibrate & Datei-Fortschritt anderer Prozesse (Restzeit)
+      - SYS_PTRACE              # Lese-/Schreibrate & Datei-Fortschritt anderer Prozesse (Restzeit)
+    # privileged: true          # nur für SMART-Werte der Platten (smartctl braucht direkten Zugriff)
     environment:
-      - NP_PASSWORD=bitte-aendern
+      - NP_PASSWORD=            # leer = wird erzeugt und steht im Log: docker logs nas-pulse
       - NP_PORT=8765
-      - NP_PRICE_KWH=0.30          # fester Preis, gilt ohne Gemeinde
-      # - NP_GEMEINDE=8001         # Schweiz: Gemeinde oder PLZ -> Tarif automatisch von der ElCom
+      - NP_PRICE_KWH=0.30       # fester Strompreis pro kWh
+      # - NP_GEMEINDE=8001      # Schweiz: Gemeinde oder PLZ -> Tarif automatisch von der ElCom
       # - NP_NOTIFY_URL=https://ntfy.sh/mein-geheimes-thema
-      # - NP_ALLOW_ACTIONS=0   # nur anzeigen, keine Eingriffe
-      - TZ=Europe/Berlin
+      # - NP_ALLOW_ACTIONS=0    # nur anzeigen, keine Eingriffe
+      - TZ=Europe/Zurich
     volumes:
-      - /mnt/user/appdata/nas-pulse:/config
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /sys:/host/sys:ro
-      - /var/local/emhttp:/host/emhttp:ro
-      - /boot/config:/host/boot-config:ro
-      - /var/log:/host/log:ro
+      - ./data:/config                              # Einstellungen und Verlauf
+      - /var/run/docker.sock:/var/run/docker.sock   # Container anzeigen und steuern
+      - /sys:/host/sys:ro                           # Sensoren; ":ro" weglassen, damit NAS Pulse Lüfter steuern darf
+      - /:/host/root:ro,rslave                      # Dateisysteme und Belegung (nur lesend)
+      - /var/log:/host/log:ro                       # Anmeldeversuche (SSH) für den Sicherheits-Check
+      # nur Unraid:
+      # - /var/local/emhttp:/host/emhttp:ro
+      # - /boot/config:/host/boot-config:ro

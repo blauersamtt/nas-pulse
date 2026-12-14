@@ -417,8 +417,12 @@ class FanControl:
         if self.demo:
             vendor, board, loaded = "ASUSTeK COMPUTER INC.", "PRIME Z690-P", []
         drv = "it87" if re.search(r"gigabyte", vendor, re.I) else "nct6775"
-        return {"vendor": vendor, "board": board, "driver": drv, "loaded": loaded, "cmd": f"modprobe {drv}",
-                "persist": f"grep -q 'modprobe {drv}' /boot/config/go || echo 'modprobe {drv}' >> /boot/config/go"}
+        from .hoststore import host_kind
+        unraid = bool(self.demo) or host_kind() == "unraid"
+        return {"vendor": vendor, "board": board, "driver": drv, "loaded": loaded, "unraid": unraid,
+                "cmd": f"modprobe {drv}" if unraid else f"sudo modprobe {drv}",
+                "persist": f"grep -q 'modprobe {drv}' /boot/config/go || echo 'modprobe {drv}' >> /boot/config/go" if unraid
+                else f"echo {drv} | sudo tee /etc/modules-load.d/nas-pulse.conf"}
 
     def _build_state(self) -> None:
         fans = []

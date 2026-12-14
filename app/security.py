@@ -56,6 +56,9 @@ def check_ports(listen: list[dict], containers: list[dict]) -> list[dict]:
 
 
 def check_unraid() -> list[dict]:
+    from .hoststore import host_kind
+    if host_kind() != "unraid":
+        return []  # Telnet, Freigaben usw. stehen nur bei Unraid an einem bekannten Ort
     out = []
     ident = parse_ini(f"{S.boot_config}/ident.cfg")
     if not ident:

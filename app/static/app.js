@@ -50,6 +50,7 @@ const pct = (p, cls) => `<span class="pct ${cls ?? lvl(p)}">${p == null ? '–' 
 const tcls = (t, warn = 70, crit = 85) => (t == null ? '' : t >= crit ? 't-crit' : t >= warn ? 't-warn' : 't-ok');
 const tag = (txt, cls = '') => `<span class="tag ${cls}">${esc(txt)}</span>`;
 const KIND = { container: 'Docker', vm: 'VM', system: 'Unraid', kernel: 'Kernel', host: 'Host' };
+const onUnraid = () => (S.snap?.host?.kind || 'unraid') !== 'linux';
 
 /* ------------------------------------------------------------------ Symbole (Linien-Icons im 24er-Raster) */
 const IC = {
@@ -267,8 +268,8 @@ const SRVSET = {
         <label>Verbindungscode oder Schlüssel <input type="password" id="srv-key" placeholder="${e ? 'leer lassen = bisheriger Schlüssel' : 'npkc_… aus dem Einrichtungsskript'}" autocomplete="off" spellcheck="false"></label>
         <div class="sf-actions"><button class="btn small primary" data-act="srv:save">${e ? 'Speichern' : 'Verbinden'}</button>${e ? '<button class="btn small ghost" data-act="srv:cancel">Abbrechen</button>' : ''}
           <span class="muted small">Am einfachsten den <b>Verbindungscode</b> einfügen – Name und Adresse füllen sich dann selbst. Den Code gibt das Einrichtungsskript auf dem anderen Server aus (siehe unten).</span></div></div>
-      <details class="srvhow"><summary>Anderen Unraid-Server einrichten</summary>
-        <p class="small">Im Unraid-Terminal des anderen Servers (oben rechts <b>&gt;_</b>) einfügen – installiert NAS Pulse samt Lüftersteuerung und zeigt am Ende den Verbindungscode:</p>
+      <details class="srvhow"><summary>Anderen Server einrichten</summary>
+        <p class="small">Im Terminal des anderen Servers einfügen (Unraid: oben rechts <b>&gt;_</b>, sonst per SSH als root) – installiert NAS Pulse samt Lüftersteuerung und zeigt am Ende den Verbindungscode:</p>
         <div class="copyrow"><code id="srv-inst">bash &lt;(wget -qO- https://raw.githubusercontent.com/blauersamtt/nas-pulse/main/unraid/install.sh)</code><button class="btn small" data-act="srv:cpinst">Kopieren</button></div>
         <p class="muted small">Ist NAS Pulse dort schon installiert, zeigt derselbe Befehl nur den Code (und schaltet auf Wunsch die Lüftersteuerung frei). Tailscale muss auf beiden Servern laufen.</p></details>
       <div class="sdiv"></div>
@@ -901,7 +902,9 @@ PAGES.overview = {
     setSlot('status', [
       row('cpu', 'temp', cpu.throttling || (t != null && t >= crit - 3) ? 'crit' : t >= 85 ? 'warn' : 'ok', 'CPU-Temperatur', cpu.throttling ? 'drosselt gerade – Leistung geht verloren' : t != null ? `Grenze ${n0(crit)} °C` : 'kein Sensor', t != null ? `${n0(t)} °C` : '–'),
       row('network', 'globe', off ? 'crit' : inet.online ? 'ok' : '', 'Internet', off ? 'nicht erreichbar' : inet.online ? `online · ${n1(inet.loss_pct ?? 0)} % Verlust` : 'wird geprüft', inet.latency_ms != null ? `${n0(inet.latency_ms)} ms` : '–'),
-      ur ? (p.active ? row('storage', 'storage', 'warn', esc(p.label), p.eta_s ? `noch ca. ${fmtDur(p.eta_s)}` : 'läuft', `${n0(p.pct)} %`)
+      ur?.kind === 'linux' ? (() => { const v = (ur.volumes || []).filter((x) => !x.network && x.size).map((x) => ({ ...x, pct: (x.used / x.size) * 100 })).sort((a, b) => b.pct - a.pct)[0];
+        return v ? row('storage', 'storage', v.pct >= 92 ? 'crit' : v.pct >= 80 ? 'warn' : 'ok', 'Speicher', `am vollsten: ${esc(v.name)}`, `${n0(v.pct)} %`) : ''; })()
+      : ur ? (p.active ? row('storage', 'storage', 'warn', esc(p.label), p.eta_s ? `noch ca. ${fmtDur(p.eta_s)}` : 'läuft', `${n0(p.pct)} %`)
         : row('storage', 'storage', ur.num_disabled || ur.num_missing ? 'crit' : 'ok', 'Array', ur.array_state === 'STARTED' ? 'gestartet' : esc(ur.array_state || ''), ur.num_disabled || ur.num_missing ? 'Problem' : 'OK')) : '',
       row('security', 'security', nc ? 'crit' : nw ? 'warn' : 'ok', 'Sicherheit', `${nc} kritisch · ${nw} Warnungen`, sec.score != null ? `${sec.score}/100` : '…'),
     ].join(''));
@@ -970,10 +973,10 @@ PAGES.cpu = {
 
 PAGES.services = {
   title: 'Dienste & Docker',
-  sub: 'Container, VMs und Unraid-Dienste – mit Eingriffsmöglichkeit.',
+  sub: 'Container, VMs und Dienste des Servers – mit Eingriffsmöglichkeit.',
   mount: () => `<div class="panel mb"><div class="panel-h">Docker-Container <span class="right muted small" data-slot="csum"></span></div><div data-slot="containers" data-hold></div></div>
     <div class="grid g2"><div class="panel"><h2>Virtuelle Maschinen</h2><div data-slot="vms" data-hold data-grow></div></div>
-    <div class="panel"><h2>Unraid-Dienste, Kernel & Host-Prozesse</h2><div data-slot="sys" data-hold data-grow></div></div></div>`,
+    <div class="panel"><h2>System-Dienste, Kernel & Host-Prozesse</h2><div data-slot="sys" data-hold data-grow></div></div></div>`,
   update(s) {
     const cs = s.containers || [];
     if (s.docker_error) { setSlot('containers', `<div class="empty">${esc(s.docker_error)}</div>`); }
@@ -993,7 +996,8 @@ PAGES.services = {
         if (c.restart_count >= 3) hints.push(tag(`${c.restart_count} Neustarts`, 'warn'));
         if (c.oom_killed) hints.push(tag('OOM', 'crit'));
         if (c.image_created && now_ - c.image_created > 365 * 86400) hints.push(tag(`Image ${Math.round((now_ - c.image_created) / 86400)} T alt`, 'warn'));
-        if (c.update === 'update') hints.push(`<a class="tag acc" href="${unraidDocker()}" target="_blank" rel="noopener" data-tip="In Unraid unter Docker → Apply Update">Update verfügbar</a>`);
+        if (c.update === 'update') hints.push(onUnraid() ? `<a class="tag acc" href="${unraidDocker()}" target="_blank" rel="noopener" data-tip="In Unraid unter Docker → Apply Update">Update verfügbar</a>`
+          : `<span class="tag acc" data-tip="Neues Image holen: docker compose pull &amp;&amp; docker compose up -d">Update verfügbar</span>`);
         if (c.self) hints.push(tag('dieses Tool', 'info'));
         const memPct = c.mem_limit ? (c.mem / c.mem_limit) * 100 : 0;
         h += `<tr><td><span class="dot ${esc(c.state)}" title="${esc(c.status)}"></span></td>
@@ -1202,12 +1206,12 @@ PAGES.unifi = {
 };
 
 PAGES.storage = {
-  title: 'Speicher & Array',
-  sub: 'Platten, Parität und wer gerade liest oder schreibt.',
+  title: 'Speicher',
+  sub: 'Platten, Belegung und wer gerade liest oder schreibt.',
   mount: () => `<div data-slot="parity"></div>
     <div class="panel mb"><div class="panel-h">Speicher-Prognose ${info('Aus dem Verlauf der Belegung: Wie schnell wächst der Speicher, und wann ist er voll? Rechnet mit den letzten 60 Tagen.')}</div><div data-slot="cap"></div></div>
     <div class="panel mb"><h2>Platten</h2><div data-slot="disks"></div></div>
-    <div class="panel mb"><div class="panel-h">Plattengesundheit (SMART) ${info('Unraid prüft die SMART-Werte selbst regelmässig. NAS Pulse liest das Ergebnis, merkt sich den Stand und warnt, sobald sich ein Wert verschlechtert. Schlafende Platten werden dafür nicht geweckt.')}</div><div data-slot="smart"></div></div>
+    <div class="panel mb"><div class="panel-h">Plattengesundheit (SMART) ${info('NAS Pulse liest die SMART-Werte (bei Unraid aus dessen eigener Prüfung, sonst mit smartctl), merkt sich den Stand und warnt, sobald sich ein Wert verschlechtert. Schlafende Platten werden dafür nicht geweckt.')}</div><div data-slot="smart"></div></div>
     <div class="grid g2 mb hlists"><div class="panel"><div class="panel-h">Schlafen & Aufwachen (24 h) ${info('Wie lange die Festplatten geschlafen haben und wer sie geweckt hat. Jedes Aufwachen kostet Strom und Zeit – oft sind es Medienscans, Downloads oder der Mover.')}</div><div data-slot="sleep"></div></div>
       <div class="panel"><div class="panel-h">Backups ${info('Jedes Backup meldet sich nach dem Lauf bei NAS Pulse. Bleibt die Meldung aus, gibt es eine Warnung.')}<span class="right"><button class="btn small" data-act="bk:help">Einrichten</button></span></div><div data-slot="backups"></div><div data-slot="bkhelp"></div></div></div>
     <div class="panel"><h2>Festplatten-Aktivität (live)</h2><div data-slot="io"></div></div>`,
@@ -1215,6 +1219,7 @@ PAGES.storage = {
     this.extras(s);
     const ur = s.disks.unraid, io = s.disks.io || [];
     const iom = Object.fromEntries(io.map((d) => [d.name, d]));
+    if (ur?.kind === 'linux') { this.linux(ur, iom); return this.io(io); }
     if (!ur) {
       setSlot('parity', `<div class="panel mb"><div class="empty">Unraid-Status nicht verfügbar – Pfad <code>/var/local/emhttp</code> → <code>/host/emhttp</code> (nur lesend) im Template mounten.</div></div>`);
       setSlot('disks', '<div class="empty">–</div>');
@@ -1237,10 +1242,28 @@ PAGES.storage = {
             <td class="r small">${x.read_bps != null ? fmtRate(x.read_bps) + ' / ' + fmtRate(x.write_bps) : '–'}</td></tr>`;
         }).join('')}</tbody></table></div>`);
     }
+    this.io(io);
+  },
+  io(io) {
     setSlot('io', io.length ? `<div class="tbl-wrap"><table><thead><tr><th>Gerät</th><th class="r">Lesen</th><th class="r">Schreiben</th><th>Auslastung</th></tr></thead><tbody>
       ${io.map((d) => `<tr><td><b>${esc(d.label || d.name)}</b> <span class="muted small">${esc(d.label ? d.name : '')}</span></td><td class="r">${fmtRate(d.read_bps)}</td><td class="r">${fmtRate(d.write_bps)}</td>
       <td>${d.util != null ? `<div class="cell-bar">${bar(d.util)}<span class="small num">${n0(d.util)} %</span></div>` : '–'}</td></tr>`).join('')}</tbody></table></div>
       <div class="muted small" style="margin-top:6px">Wer liest/schreibt? → Übersicht bzw. Prozesse (Spalten Lesen/Schreiben).</div>` : '<div class="empty">Keine Daten</div>');
+  },
+  linux(ur, iom) {
+    const vols = ur.volumes || [];
+    setSlot('parity', `<div class="panel mb"><div class="panel-h">Dateisysteme <span class="right muted small">${esc(ur.os || 'Linux')}</span></div>
+      ${vols.length ? `<div class="tbl-wrap"><table><thead><tr><th>Eingehängt unter</th><th>Typ</th><th>Quelle</th><th>Belegt</th><th class="r">Frei</th></tr></thead><tbody>
+        ${vols.map((v) => { const pct = v.size ? (v.used / v.size) * 100 : null;
+          return `<tr><td><b>${esc(v.name)}</b>${v.network ? ' <span class="muted small">Netzlaufwerk</span>' : ''}</td><td class="small">${esc(v.fs)}</td><td class="small mono">${esc(v.source)}</td>
+          <td>${pct != null ? `<div class="cell-bar">${bar(pct, lvl(pct, 80, 92))}<span class="small num">${fmtD(v.used)} / ${fmtD(v.size)}</span></div>` : '–'}</td><td class="r small">${fmtD(v.free)}</td></tr>`; }).join('')}</tbody></table></div>`
+        : '<div class="empty">Keine Dateisysteme gefunden.</div>'}
+      ${ur.rootfs ? '' : '<div class="muted small" style="margin-top:8px">Tipp: Mit <code>/:/host/root:ro,rslave</code> im Container sieht NAS Pulse alle Dateisysteme zuverlässig (steht so in der docker-compose.yml).</div>'}</div>`);
+    setSlot('disks', ur.devices.length ? `<div class="tbl-wrap"><table><thead><tr><th>Platte</th><th>Modell / Seriennr.</th><th>Typ</th><th class="r">Grösse</th><th class="r">Temp</th><th class="r">Lesen / Schreiben</th></tr></thead><tbody>
+      ${ur.devices.map((d) => { const x = iom[d.device] || {}, lim = d.rotational ? 50 : 65;
+        return `<tr><td><b>${esc(d.name)}</b></td><td class="small mono">${esc(d.id || '–')}</td><td>${esc(d.type || '')}</td><td class="r small">${fmtD(d.size)}</td>
+          <td class="r ${tcls(d.temp, lim, lim + 6)}">${d.temp != null ? n0(d.temp) + ' °C' : '<span class="muted" data-tip="Für HDD/SATA-SSD braucht es das Kernelmodul drivetemp (modprobe drivetemp)">–</span>'}</td>
+          <td class="r small">${x.read_bps != null ? fmtRate(x.read_bps) + ' / ' + fmtRate(x.write_bps) : '–'}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">Keine Platten gefunden.</div>');
   },
   extras(s) {
     const dw = s.diskwatch || {};
@@ -1254,11 +1277,12 @@ PAGES.storage = {
       return `<div class="capcard ${cls}"><div class="l">${esc(c.name)}</div><div class="v">${esc(big)}</div>
         <div class="cell-bar">${bar(c.pct, lvl(c.pct, 80, 92))}<span class="small num">${n0(c.pct)} %</span></div>
         <div class="muted small">${fmtD(c.used)} von ${fmtD(c.size)} belegt · ${esc(sub)}</div></div>`; }).join('')}</div>`
-      : '<div class="empty">Keine Belegungsdaten – Unraid-Status wird gebraucht.</div>');
+      : `<div class="empty">${onUnraid() ? 'Keine Belegungsdaten – Unraid-Status wird gebraucht.' : 'Noch keine Belegungsdaten – kommt nach ein paar Sekunden.'}</div>`);
     // SMART
     const sm = dw.smart || [];
     const A = (a, k) => (a[k] == null ? '–' : n0(a[k]));
-    setSlot('smart', dw.smart_src === false ? '<div class="empty">Unraid liefert keine SMART-Daten unter <code>/var/local/emhttp/smart</code> – meist erst nach dem ersten Array-Start vorhanden.</div>'
+    setSlot('smart', dw.smart_src === false ? (onUnraid() ? '<div class="empty">Unraid liefert keine SMART-Daten unter <code>/var/local/emhttp/smart</code> – meist erst nach dem ersten Array-Start vorhanden.</div>'
+      : '<div class="empty">Für SMART-Werte braucht NAS Pulse Zugriff auf die Platten: in der docker-compose.yml <code>privileged: true</code> setzen und neu starten. Der Rest läuft auch ohne.</div>')
       : sm.length ? `<div class="tbl-wrap"><table class="utbl"><thead><tr><th>Platte</th><th>Zustand</th><th class="r">Betriebsstunden</th><th class="r" data-tip="wiederzugewiesene Sektoren">Realloc.</th><th class="r" data-tip="schwebende Sektoren – wichtigster Frühwarnwert">Schwebend</th><th class="r" data-tip="nicht lesbare / nicht korrigierbare Sektoren">Unlesbar</th><th class="r" data-tip="Übertragungsfehler – meist Kabel oder Stecker">CRC</th><th class="r" data-tip="SSD: Abnutzung">Abnutzung</th><th>seit Beobachtung</th></tr></thead><tbody>
         ${sm.map((d) => { const a = d.attrs || {}, dl = Object.entries(d.delta || {});
           return `<tr><td><span class="dot ${d.level === 'ok' ? 'ok' : d.level}"></span> <b>${esc(d.name)}</b></td>
@@ -1278,7 +1302,7 @@ PAGES.storage = {
         <td class="r">${d.wakes}×</td><td class="small">${d.causes?.length ? d.causes.map(([n, k]) => `${esc(n)}${k > 1 ? ` <span class="muted">${k}×</span>` : ''}`).join(', ') : '<span class="muted">–</span>'}</td></tr>`).join('')}</tbody></table>
       ${(dw.wakes || []).length ? `<div class="muted small" style="margin:12px 0 4px">Zuletzt aufgewacht</div><div class="wakes">${dw.wakes.slice(0, 6).map((w) => `<div><span class="muted small">${fmtTime(w.ts)}</span> <b>${esc(w.disk)}</b> ← ${w.by?.length ? w.by.map(esc).join(', ') : '<span class="muted">unbekannt</span>'}</div>`).join('')}</div>` : ''}
       <div class="muted small" style="margin-top:8px">„Geweckt durch“ ist eine Schätzung: wer im Moment des Aufwachens auf Platten zugegriffen hat.</div>`
-      : '<div class="empty">Keine drehenden Platten gefunden.</div>');
+      : `<div class="empty">${onUnraid() ? 'Keine drehenden Platten gefunden.' : 'Ob Platten schlafen, sieht NAS Pulse nur auf Unraid – andere Systeme verraten das nicht, ohne die Platte anzufassen.'}</div>`);
     // Backups
     const bk = s.backups || [];
     setSlot('backups', bk.length ? `<table><thead><tr><th>Backup</th><th>zuletzt erfolgreich</th><th>Status</th><th></th></tr></thead><tbody>
@@ -1442,7 +1466,7 @@ const SETTINGS = {
   },
   renderPw() {
     const box = $('#page [data-slot="sg-pw"]'); if (!box || !this.st) return;
-    const src = { ui: 'in NAS Pulse festgelegt', env: 'aus dem Unraid-Template (NP_PASSWORD)', generated: 'automatisch erzeugt – bitte ändern' }[this.st.password_source];
+    const src = { ui: 'in NAS Pulse festgelegt', env: 'aus dem Container-Setup (NP_PASSWORD)', generated: 'automatisch erzeugt – bitte ändern' }[this.st.password_source];
     box.innerHTML = this.st.demo ? '<div class="empty">Im Demo-Modus nicht verfügbar.</div>' : `<form class="pwform" novalidate>
       <div class="muted small mb">Aktuelles Passwort: ${esc(src)}</div>
       <div class="sf-grid"><div class="sf"><label class="sf-l" for="pw-cur">Aktuelles Passwort</label><div class="sf-in"><input type="password" id="pw-cur" autocomplete="current-password"></div></div>
@@ -1456,7 +1480,7 @@ const SETTINGS = {
     if (S.scrollUnifi) { S.scrollUnifi = false; $('#sg-unifi-panel')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
     this.renderPw();
     setSlot('sg-container', `<div class="kv"><div>Port</div><div>${esc(this.st.container.port)}</div><div>Datenordner im Container</div><div>${esc(this.st.container.data_dir)}</div></div>
-      <div class="muted small" style="margin-top:10px">Port, Ordner und Zugriffe auf den Server (Docker, Sensoren, Protokolle) werden im Unraid-Template eingestellt. Alles andere hier gilt sofort und bleibt auch nach Updates erhalten.</div>`);
+      <div class="muted small" style="margin-top:10px">Port, Ordner und Zugriffe auf den Server (Docker, Sensoren, Protokolle) werden im Unraid-Template bzw. in der docker-compose.yml eingestellt. Alles andere hier gilt sofort und bleibt auch nach Updates erhalten.</div>`);
   },
   async load() {
     try { this.st = await api('/api/settings'); this.renderAll(); }
@@ -1564,7 +1588,7 @@ const SETTINGS = {
 
 PAGES.settings = {
   title: 'Einstellungen',
-  sub: 'Alles, was sonst im Unraid-Template steht – hier geändert gilt es sofort.',
+  sub: 'Alles, was nicht ins Container-Setup gehört – hier geändert gilt es sofort.',
   mount: () => `<div class="panel mb" id="srv-panel"><h2>Server ${info('Weitere Server mit NAS Pulse einbinden, z. B. einen Offsite-Server über Tailscale. Umschalten oben links beim Namen.')}</h2><div data-slot="sg-servers"><div class="empty">lade…</div></div></div>
     <div class="panel mb"><div class="panel-h">Strompreis ${info('Schweiz: Tarif deiner Gemeinde automatisch von der ElCom. Sonst gilt der feste Preis.')}<span class="right" data-slot="ttag"></span></div>
       <div data-slot="tariff" class="t-box"><div class="empty">lade…</div></div><div class="sdiv"></div><div data-slot="sg-strom"></div></div>
@@ -1578,7 +1602,7 @@ PAGES.settings = {
       <div class="panel"><h2>Internet-Prüfung</h2><div data-slot="sg-internet"><div class="empty">lade…</div></div></div></div>
     <div class="grid g2 mb"><div class="panel"><h2>Anmeldung</h2><div data-slot="sg-pw"><div class="empty">lade…</div></div></div>
       <div class="panel"><h2>USV</h2><div data-slot="sg-ups"><div class="empty">lade…</div></div></div></div>
-    <div class="panel"><h2>Nur im Unraid-Template</h2><div data-slot="sg-container"></div></div>`,
+    <div class="panel"><h2>Nur im Container-Setup</h2><div data-slot="sg-container"></div></div>`,
   init() { TARIFF.open = false; TARIFF.bind($('#page')); SETTINGS.bind($('#page')); TARIFF.load(); SETTINGS.load(); SRVSET.edit = null; SRVSET.load(); },
   update() {},
 };
@@ -1923,12 +1947,12 @@ PAGES.fans = {
     const st = s.fanctl; if (!st) return;
     const p = [];
     if (st.emergency) p.push(`<div class="banner bad">${ico('warn')} <b>Notbremse:</b> ${esc(st.emergency)} – alle gesteuerten Lüfter laufen mit 100 %, bis es wieder kühler ist.</div>`);
-    if (st.reason === 'nochip') { const dv = st.driver || {}; p.push(`<div class="banner"><b>Keine steuerbaren Lüfter gefunden.</b> Es fehlt der Treiber für den Sensor-Chip auf dem Mainboard${dv.board ? ` (${esc(dv.vendor)} ${esc(dv.board)})` : ''}. Ein Plugin braucht es dafür nicht – im Unraid-Terminal (oben rechts <b>&gt;_</b>) reicht:
+    if (st.reason === 'nochip') { const dv = st.driver || {}; p.push(`<div class="banner"><b>Keine steuerbaren Lüfter gefunden.</b> Es fehlt der Treiber für den Sensor-Chip auf dem Mainboard${dv.board ? ` (${esc(dv.vendor)} ${esc(dv.board)})` : ''}. ${dv.unraid === false ? 'Im Terminal des Servers reicht:' : 'Ein Plugin braucht es dafür nicht – im Unraid-Terminal (oben rechts <b>&gt;_</b>) reicht:'}
       <div class="copyrow"><code id="drv-cmd">${esc(dv.cmd || 'modprobe nct6775')}</code><button class="btn small" data-act="fan:copy" data-t="drv-cmd">Kopieren</button></div>
       Danach diese Seite neu laden – NAS Pulse findet die Lüfter von selbst. Klappt es, den Treiber dauerhaft laden (übersteht Neustarts):
       <div class="copyrow"><code id="drv-go">${esc(dv.persist || '')}</code><button class="btn small" data-act="fan:copy" data-t="drv-go">Kopieren</button></div>
-      <span class="muted small">${dv.driver === 'it87' ? 'Bei Gigabyte meist <code>it87</code>; findet es nichts, <code>modprobe nct6775</code> probieren.' : 'Findet es nichts, <code>modprobe it87</code> probieren (manche Gigabyte-/ältere Boards).'} Bequemer mit Oberfläche: Plugin <b>Dynamix System Temperature</b> → „Detect“ → „Load drivers“. Im BIOS die Lüfteranschlüsse auf <b>PWM</b> stellen.${dv.loaded?.length ? ` Geladen ist schon: <code>${dv.loaded.map(esc).join(', ')}</code> – dann liefert der Chip keine Lüfter-Ausgänge.` : ''}</span></div>`); }
-    if (st.reason === 'readonly') p.push('<div class="banner"><b>Lüfter gefunden, aber NAS Pulse darf sie nicht verstellen.</b> In Unraid: Docker → NAS Pulse → Edit → „Show more settings“ → beim Pfad <b>sys</b> auf Edit → Access Mode <b>Read/Write</b> → Apply. Ablesen klappt auch ohne.</div>');
+      <span class="muted small">${dv.driver === 'it87' ? 'Bei Gigabyte meist <code>it87</code>; findet es nichts, <code>modprobe nct6775</code> probieren.' : 'Findet es nichts, <code>modprobe it87</code> probieren (manche Gigabyte-/ältere Boards).'}${dv.unraid === false ? '' : ' Bequemer mit Oberfläche: Plugin <b>Dynamix System Temperature</b> → „Detect“ → „Load drivers“.'} Im BIOS die Lüfteranschlüsse auf <b>PWM</b> stellen.${dv.loaded?.length ? ` Geladen ist schon: <code>${dv.loaded.map(esc).join(', ')}</code> – dann liefert der Chip keine Lüfter-Ausgänge.` : ''}</span></div>`); }
+    if (st.reason === 'readonly') p.push(`<div class="banner"><b>Lüfter gefunden, aber NAS Pulse darf sie nicht verstellen.</b> ${st.driver?.unraid === false ? 'In der docker-compose.yml beim Pfad <code>/sys:/host/sys</code> das <code>:ro</code> weglassen und <code>docker compose up -d</code>.' : 'In Unraid: Docker → NAS Pulse → Edit → „Show more settings“ → beim Pfad <b>sys</b> auf Edit → Access Mode <b>Read/Write</b> → Apply.'} Ablesen klappt auch ohne.</div>`);
     if (st.autofan) p.push(`<div class="banner bad">${ico('warn')} <b>Dynamix Auto Fan Control ist eingeschaltet.</b> Zwei Programme sollten nicht dieselben Lüfter steuern – entweder dort ausschalten oder hier nur Lüfter übernehmen, die das Plugin nicht steuert.</div>`);
     if (st.enabled && !st.emergency) p.push(`<div class="muted small fan-safe">Sicherheitsnetz: Ab ${n0(st.limits.disk)} °C an einer Platte, ${n0(st.limits.nvme)} °C an einer SSD oder ${n0(st.limits.cpu)} °C an der CPU laufen alle gesteuerten Lüfter mit 100 % (Grenzen unter Einstellungen → Alarme). Beim Ausschalten oder Beenden bekommt das BIOS die Lüfter zurück.</div>`);
     setSlot('fstat', p.join(''));
@@ -2240,7 +2264,8 @@ function updateChrome(s) {
   const h = s.host || {};
   $('#host-name').textContent = h.name || 'Server';
   $('#host-av').textContent = (h.name || 'Server').slice(0, 2).toUpperCase();
-  $('#host-line').textContent = [h.unraid ? 'Unraid ' + h.unraid : null, h.cpu_model?.replace(/\(R\)|\(TM\)|12th Gen |CPU /g, '').replace(/\s+/g, ' '), h.boot_ts ? 'läuft seit ' + fmtDur(now() - h.boot_ts) : null, s.nprocs + ' Prozesse'].filter(Boolean).join(' · ');
+  KIND.system = h.kind === 'linux' ? 'System' : 'Unraid';
+  $('#host-line').textContent = [h.unraid ? 'Unraid ' + h.unraid : h.os || null, h.cpu_model?.replace(/\(R\)|\(TM\)|12th Gen |CPU /g, '').replace(/\s+/g, ' '), h.boot_ts ? 'läuft seit ' + fmtDur(now() - h.boot_ts) : null, s.nprocs + ' Prozesse'].filter(Boolean).join(' · ');
   $('#demo-banner').classList.toggle('hidden', !s.demo);
   setHtml($('#alerts-top'), (s.alerts || []).map((a) => { const l = a.level === 'crit' ? 'crit' : a.level === 'warn' ? 'warn' : 'info'; return `<span class="tag ${l}">${ico(SEV_IC[l])}${esc(a.title)}</span>`; }).join(''));
   const f = s.security?.findings || [];

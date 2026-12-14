@@ -18,13 +18,13 @@
   <form id="login-form" class="login-box">
     <span class="logo-mark" data-icon="logo"></span>
     <h1>NAS Pulse</h1>
-    <p class="muted">Monitoring für deinen Unraid-Server</p>
+    <p class="muted">Monitoring für deinen Server</p>
     <input id="login-pw" type="password" placeholder="Passwort" autocomplete="current-password" aria-label="Passwort" autofocus>
     <button type="submit" class="btn primary">Anmelden</button>
     <p id="login-err" class="err" role="alert"></p>
     <p class="credit">made with <svg class="heart" viewBox="0 0 24 24" role="img" aria-label="love"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 3 4.5 6.7 4.5c2.1 0 3.6 1.1 5.3 3 1.7-1.9 3.2-3 5.3-3 3.7 0 5.8 3.9 4.3 7.3C19.5 16.4 12 21 12 21z"/></svg> by <a href="https://zerokool.ch" target="_blank" rel="noopener">zerokool.ch</a></p>
     <p id="login-hint" class="muted small hidden">Kein eigenes Passwort gesetzt: Das automatisch erzeugte Passwort steht im Container-Log
-      (Docker → nas-pulse → Logs) und in <code>appdata/nas-pulse/initial_password.txt</code>.</p>
+      (Unraid: Docker → NAS-Pulse → Logs, sonst <code>docker logs nas-pulse</code>) und in der Datei <code>initial_password.txt</code> im Datenordner.</p>
   </form>
 </div>
 
@@ -39,7 +39,7 @@
       <div id="alerts-top" class="alerts-top"></div>
       <span id="conn" class="live"><i></i><span>verbinde…</span></span>
     </header>
-    <div id="demo-banner" class="banner hidden">Demo-Modus: Es werden Beispieldaten angezeigt. Auf dem Unraid-Server ohne <code>NP_DEMO</code> starten.</div>
+    <div id="demo-banner" class="banner hidden">Demo-Modus: Es werden Beispieldaten angezeigt. Auf dem Server ohne <code>NP_DEMO</code> starten.</div>
     <div class="hero" id="hero"><div><h1 id="page-title" class="rise"></h1><div class="sub" id="page-sub"></div></div><div class="right" id="hero-right"></div></div>
     <section id="page"></section>
     <footer class="credit foot">

@@ -116,6 +116,7 @@ class Settings:
         self.emhttp = _env("NP_EMHTTP", "/host/emhttp")  # /var/local/emhttp
         self.boot_config = _env("NP_BOOT_CONFIG", "/host/boot-config")  # /boot/config
         self.host_log = _env("NP_LOG", "/host/log")  # /var/log
+        self.rootfs = _env("NP_ROOTFS", "/host/root")  # / des Hosts, nur lesend (andere Linux-Server: Dateisysteme)
         self.docker_sock = _env("NP_DOCKER_SOCK", "/var/run/docker.sock")
         self.data_dir = Path(_env("NP_DATA", "/config"))
 

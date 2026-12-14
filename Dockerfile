@@ -3,7 +3,7 @@
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="NAS Pulse" \
-      org.opencontainers.image.description="Monitoring für Unraid: CPU, RAM, Strom, Temperaturen, Netzwerk, Internet, Docker, Sicherheit" \
+      org.opencontainers.image.description="Monitoring für Unraid und Linux-Server mit Docker: CPU, RAM, Strom, Temperaturen, Netzwerk, Internet, Docker, Sicherheit" \
       org.opencontainers.image.authors="zerokool" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/blauersamtt/nas-pulse" \
@@ -12,9 +12,9 @@ LABEL org.opencontainers.image.title="NAS Pulse" \
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 NP_DATA=/config NP_PORT=8765
 
-# ping für Internet-Latenz (ICMP); sonst nichts
+# ping für Internet-Latenz (ICMP), smartctl für SMART-Werte auf anderen Linux-Servern
 RUN apt-get update \
- && apt-get install -y --no-install-recommends iputils-ping \
+ && apt-get install -y --no-install-recommends iputils-ping smartmontools \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/naspulse
