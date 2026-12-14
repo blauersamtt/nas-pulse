@@ -43,7 +43,7 @@ from .rules import RuleEngine, metric_list, metrics as rule_metrics, validate as
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}

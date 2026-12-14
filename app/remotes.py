@@ -10,6 +10,7 @@ dafür keinen eigenen Zugang zum anderen Server – nur die Hauptinstanz muss ih
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
 import json
 import logging
@@ -48,6 +49,18 @@ def clean_url(url: str) -> str:
     return f"{p.scheme}://{p.netloc}"
 
 
+def parse_code(code: str) -> dict:
+    """Verbindungscode aus dem Einrichtungsskript: npkc_ + base64url(JSON {u, k, n})."""
+    raw = code.strip()[5:]
+    try:
+        d = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+    except (ValueError, TypeError):
+        raise ValueError("Der Verbindungscode ist unvollständig – bitte ganz kopieren")
+    if not isinstance(d, dict) or not str(d.get("k", "")).startswith("npk_"):
+        raise ValueError("Das ist kein Verbindungscode von NAS Pulse")
+    return {"url": str(d.get("u") or ""), "key": str(d["k"]), "name": str(d.get("n") or "")}
+
+
 class Remotes:
     def __init__(self) -> None:
         self.on_event = None
@@ -63,7 +76,7 @@ class Remotes:
         return S.data_dir / "link_key"
 
     def key(self, create: bool = True) -> str:
-        if self._key is None:
+        if not self._key:
             try:
                 self._key = self._kf.read_text().strip()
             except OSError:
@@ -124,6 +137,9 @@ class Remotes:
         return {"ok": True, "auth": True, "version": d.get("version"), "name": d.get("name"), "latency_ms": ms, "error": None}
 
     async def add(self, name: str, url: str, key: str, rid: str | None = None) -> dict:
+        if (key or "").strip().startswith("npkc_"):
+            c = parse_code(key)
+            key, url, name = c["key"], url.strip() or c["url"], name.strip() or c["name"]
         url = clean_url(url)
         name = re.sub(r"\s+", " ", (name or "").strip())[:40]
         old = self.get(rid) if rid else None

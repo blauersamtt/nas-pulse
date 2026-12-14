@@ -254,6 +254,7 @@ const SRVSET = {
     }
     await SERVERS.refresh();
     const e = this.edit;
+    setTimeout(() => $('#srv-key')?.addEventListener('input', (ev) => this.code(ev.target.value)), 0);
     box.innerHTML = `${S.servers.length ? `<table class="srvtbl"><thead><tr><th>Server</th><th>Adresse</th><th>Status</th><th></th></tr></thead><tbody>${S.servers.map((x) => `<tr>
         <td><b>${esc(x.name)}</b>${x.version ? `<div class="muted small">NAS Pulse v${esc(x.version)}${x.version !== S.hubVersion ? ' – <span class="t-warn">anderer Stand, bitte beide aktualisieren</span>' : ''}</div>` : ''}</td>
         <td class="small"><code>${esc(x.url)}</code></td>
@@ -263,16 +264,31 @@ const SRVSET = {
       <div class="srvform"><h3>${e ? `„${esc(e.name)}“ ändern` : 'Server hinzufügen'}</h3>
         <label>Name <input type="text" id="srv-name" maxlength="40" placeholder="z. B. Offsite" value="${esc(e?.name || '')}"></label>
         <label>Adresse <input type="text" id="srv-url" placeholder="http://100.x.y.z:8765" value="${esc(e?.url || '')}" autocomplete="off" spellcheck="false"></label>
-        <label>Zugangsschlüssel <input type="password" id="srv-key" placeholder="${e ? 'leer lassen = bisheriger Schlüssel' : 'npk_… (vom anderen NAS Pulse)'}" autocomplete="off" spellcheck="false"></label>
+        <label>Verbindungscode oder Schlüssel <input type="password" id="srv-key" placeholder="${e ? 'leer lassen = bisheriger Schlüssel' : 'npkc_… aus dem Einrichtungsskript'}" autocomplete="off" spellcheck="false"></label>
         <div class="sf-actions"><button class="btn small primary" data-act="srv:save">${e ? 'Speichern' : 'Verbinden'}</button>${e ? '<button class="btn small ghost" data-act="srv:cancel">Abbrechen</button>' : ''}
-          <span class="muted small">Adresse: die Tailscale-IP (100.…) oder der MagicDNS-Name des anderen Servers, mit Port 8765.</span></div></div>
+          <span class="muted small">Am einfachsten den <b>Verbindungscode</b> einfügen – Name und Adresse füllen sich dann selbst. Den Code gibt das Einrichtungsskript auf dem anderen Server aus (siehe unten).</span></div></div>
+      <details class="srvhow"><summary>Anderen Unraid-Server einrichten</summary>
+        <p class="small">Im Unraid-Terminal des anderen Servers (oben rechts <b>&gt;_</b>) einfügen – installiert NAS Pulse samt Lüftersteuerung und zeigt am Ende den Verbindungscode:</p>
+        <div class="copyrow"><code id="srv-inst">bash &lt;(wget -qO- https://raw.githubusercontent.com/blauersamtt/nas-pulse/main/unraid/install.sh)</code><button class="btn small" data-act="srv:cpinst">Kopieren</button></div>
+        <p class="muted small">Ist NAS Pulse dort schon installiert, zeigt derselbe Befehl nur den Code (und schaltet auf Wunsch die Lüftersteuerung frei). Tailscale muss auf beiden Servern laufen.</p></details>
       <div class="sdiv"></div>
       <h3>Dieses NAS Pulse bei einem anderen einbinden</h3>
       <div class="muted small mb">Diesen Schlüssel beim anderen NAS Pulse unter Einstellungen → Server eintragen. Er erlaubt vollen Zugriff auf dieses NAS Pulse – wie ein Passwort behandeln.</div>
       <div class="copyrow"><code id="srv-own">••••••••••••••••••••••••</code><button class="btn small" data-act="srv:show">Anzeigen</button><button class="btn small" data-act="srv:copy">Kopieren</button><button class="btn small ghost" data-act="srv:rotate" data-tip="Alter Schlüssel wird ungültig">Neu erzeugen</button></div>`;
   },
+  code(v) {
+    v = v.trim(); if (!v.startsWith('npkc_')) return;
+    try {
+      const b = v.slice(5).replace(/-/g, '+').replace(/_/g, '/');
+      const j = JSON.parse(decodeURIComponent(escape(atob(b + '==='.slice((b.length + 3) % 4)))));
+      if (j.u && !$('#srv-url').value) $('#srv-url').value = j.u;
+      if (j.n && !$('#srv-name').value) $('#srv-name').value = j.n;
+      toast('Verbindungscode erkannt – jetzt „Verbinden“');
+    } catch { /* der Server prüft den Code beim Verbinden */ }
+  },
   async act(a, d) {
     if (a === 'home') return SERVERS.switchTo('');
+    if (a === 'cpinst') { try { await navigator.clipboard.writeText($('#srv-inst').textContent); toast('Befehl kopiert'); } catch { toast('Bitte markieren und kopieren', true); } return; }
     if (a === 'edit') { this.edit = S.servers.find((x) => x.id === d.id) || null; return this.load(); }
     if (a === 'cancel') { this.edit = null; return this.load(); }
     if (a === 'del') {

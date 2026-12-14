@@ -38,7 +38,17 @@ Monitoring-Container für Unraid. Eine Weboberfläche, die zeigt:
 
 Das fertige Image liegt auf `ghcr.io/blauersamtt/nas-pulse` – nichts selbst bauen nötig.
 
-### 1. Template holen
+### Am schnellsten: ein Befehl
+
+Im Unraid-Terminal (oben rechts `>_`):
+
+```bash
+bash <(wget -qO- https://raw.githubusercontent.com/blauersamtt/nas-pulse/main/unraid/install.sh)
+```
+
+Legt den Container genau wie das Template an (mit Eintrag unter *Docker → Edit* und Updates wie gewohnt), übernimmt die Zeitzone von Unraid, schaltet die Lüftersteuerung frei und zeigt am Ende Adresse, Passwort und einen **Verbindungscode** für ein zweites NAS. Ist NAS Pulse schon installiert, zeigt der Befehl nur den Code und schaltet auf Wunsch die Lüftersteuerung frei. Optionen: `--nur-lesen` (Lüfter nicht steuern), `--port 8766`.
+
+### Oder von Hand: 1. Template holen
 
 Im Unraid-Terminal (oben rechts `>_`):
 
@@ -141,8 +151,8 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 
 Auf jedem Server läuft ein eigenes NAS Pulse. Eines davon ist die Hauptinstanz, über die du alle anschaust:
 
-1. Auf dem zweiten Server NAS Pulse installieren (gleiches Template). Dort unter **Einstellungen → Server → „Dieses NAS Pulse bei einem anderen einbinden“** den Zugangsschlüssel kopieren.
-2. In der Hauptinstanz unter **Einstellungen → Server** Name, Adresse (Tailscale-IP `100.x.y.z` oder MagicDNS-Name, Port 8765) und Schlüssel eintragen → **Verbinden**.
+1. Auf dem zweiten Server im Unraid-Terminal den Einrichtungsbefehl von oben ausführen. Er gibt am Ende einen **Verbindungscode** aus (enthält Tailscale-Adresse und Schlüssel).
+2. In der Hauptinstanz unter **Einstellungen → Server** den Code ins Feld „Verbindungscode oder Schlüssel“ einfügen → **Verbinden**. (Von Hand geht auch: Adresse `http://100.x.y.z:8765` plus Schlüssel aus *Einstellungen → Server* des anderen NAS Pulse.)
 3. Oben links auf den Servernamen klicken und umschalten. Alle Seiten zeigen dann den gewählten Server – Live-Daten, Verlauf, Lüfter, Backups, Einstellungen.
 
 Nur die Hauptinstanz muss den anderen Server erreichen (der Browser nicht). Antwortet ein Server 3 Minuten lang nicht, warnt die Hauptinstanz. Der Schlüssel gibt vollen Zugriff – wie ein Passwort behandeln; „Neu erzeugen“ macht den alten ungültig.
