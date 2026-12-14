@@ -56,6 +56,11 @@ class Demo:
                         "g_cpu:plex": 2 + 22 * evening, "g_cpu:tdarr": 1 + 9 * night + 6 * evening, "g_cpu:immich": 1.5 + 3 * night,
                         "g_cpu:shfs": 0.5 + 4 * night, "g_w:plex": 1 + 24 * evening, "g_w:tdarr": 0.5 + 12 * night}
                 rows += [(ts, k, round(max(0.0, v), 2)) for k, v in vals.items()]
+                age_d = (now - ts) / 86400
+                rows += [(ts, "cap_used:array", 33.9e12 - age_d * 41e9 + rnd.uniform(-2e9, 2e9)), (ts, "cap_size:array", 42e12),
+                         (ts, "cap_used:cache", 1.1e12 + 0.25e12 * math.sin(ts / 86400 * 2 * math.pi) + rnd.uniform(-5e9, 5e9)), (ts, "cap_size:cache", 2e12),
+                         (ts, "disk_sleep:disk2", 1 if lt.tm_hour < 7 or 9 <= lt.tm_hour < 17 else 0),
+                         (ts, "disk_sleep:disk3", 0 if 18 <= lt.tm_hour < 23 else 1), (ts, "disk_sleep:disk1", 0), (ts, "disk_sleep:parity", 0)]
                 rows += [(ts, "m_rx", round(-15.6 + 0.15 * math.sin(ts / 13750) + rnd.uniform(-0.08, 0.08), 2)),
                          (ts, "m_temp", round(51 + 2.5 * math.sin((h - 9) / 24 * 2 * math.pi), 2))]
             store.db.executemany("INSERT INTO metrics VALUES (?,?,?)", rows)
@@ -78,6 +83,10 @@ class Demo:
                         "g_cpu:immich": (1.5 + 3 * night, 12.0), "g_cpu:shfs": (0.5 + 4 * night, 9.0),
                         "g_w:plex": (1 + 24 * evening, 40.0), "g_w:tdarr": (0.5 + 12 * night, 30.0)}
                 hrows += [(ts, k, round(a, 3), round(m, 3), round(a * 360, 3), 360) for k, (a, m) in vals.items()]
+                if now - ts < 90 * 86400:
+                    cu = 33.9e12 - (now - ts) / 86400 * 41e9
+                    hrows += [(ts, "cap_used:array", cu, cu, cu * 360, 360), (ts, "cap_size:array", 42e12, 42e12, 42e12 * 360, 360),
+                              (ts, "cap_used:cache", 1.1e12, 1.3e12, 1.1e12 * 360, 360), (ts, "cap_size:cache", 2e12, 2e12, 2e12 * 360, 360)]
             store.db.executemany("INSERT OR REPLACE INTO hourly(ts,key,avg,max,sum,n) VALUES (?,?,?,?,?,?)", hrows)
             store.db.commit()
 
@@ -271,8 +280,25 @@ class Demo:
         out.sort(key=lambda c: (c["state"] != "running", -c["cpu"]))
         return out
 
+    def smart(self, devices: list[dict]) -> dict:
+        """SMART wie aus /var/local/emhttp/smart: disk3 hat ein paar wiederzugewiesene Sektoren und CRC-Fehler."""
+        base = {"parity": {"realloc": 0, "pending": 0, "offline_unc": 0, "uncorrect": 0, "crc": 0, "hours": 21_430, "health": "PASSED"},
+                "disk1": {"realloc": 0, "pending": 0, "offline_unc": 0, "uncorrect": 0, "crc": 0, "hours": 21_428, "health": "PASSED"},
+                "disk2": {"realloc": 0, "pending": 0, "offline_unc": 0, "uncorrect": 0, "crc": 0, "hours": 15_102, "health": "PASSED"},
+                "disk3": {"realloc": 16, "pending": 0, "offline_unc": 0, "uncorrect": 0, "crc": 3, "hours": 38_911, "health": "PASSED"},
+                "cache": {"wear": 7, "media_err": 0, "spare": 100, "hours": 9_870, "unsafe": 21, "crit_warn": 0}}
+        return {d["name"]: base[d["name"]] for d in devices if d["name"] in base}
+
+    @staticmethod
+    def wakes() -> list[dict]:
+        now = time.time()
+        return [{"ts": round(now - h * 3600), "disk": d, "by": by} for h, d, by in
+                [(30, "disk3", ["plex"]), (26, "disk2", ["Mover"]), (20, "disk3", ["plex", "sabnzbd"]), (9, "disk2", ["immich"]),
+                 (6.5, "disk3", ["tdarr"]), (2.2, "disk2", [])]]
+
     def slow(self) -> dict:
         total_kb = 18 * 10**9
+        phase = int(time.time() // 300) % 3
         pos = int(total_kb * self.parity_pos)
         return {
             "ups": {"source": "apcupsd", "model": "Back-UPS RS 900MI", "status": "ONLINE", "load_pct": round(_w(31, 4, 30, 1), 1),
@@ -290,9 +316,9 @@ class Demo:
                     {"name": "disk1", "device": "sdc", "id": "WDC_WD180EDGZ-11B2DA0_3GHK2DEF", "type": "Data", "status": "DISK_OK", "color": "green-on",
                      "temp": 46.0, "spun_down": False, "errors": 0, "size": 18 * 10**12, "free": 2.1 * 10**12, "rotational": True, "fs": "xfs"},
                     {"name": "disk2", "device": "sdd", "id": "ST16000NM001G-2KK103_ZL2ABCD", "type": "Data", "status": "DISK_OK", "color": "green-on",
-                     "temp": 51.0, "spun_down": False, "errors": 0, "size": 16 * 10**12, "free": 5.4 * 10**12, "rotational": True, "fs": "xfs"},
+                     "temp": None if phase == 0 else 51.0, "spun_down": phase == 0, "errors": 0, "size": 16 * 10**12, "free": 5.4 * 10**12, "rotational": True, "fs": "xfs"},
                     {"name": "disk3", "device": "sde", "id": "ST8000VN004-2M2101_WSD1XYZ", "type": "Data", "status": "DISK_OK", "color": "green-on",
-                     "temp": 56.0, "spun_down": False, "errors": 3, "size": 8 * 10**12, "free": 0.6 * 10**12, "rotational": True, "fs": "xfs"},
+                     "temp": None if phase != 2 else 56.0, "spun_down": phase != 2, "errors": 3, "size": 8 * 10**12, "free": 0.6 * 10**12, "rotational": True, "fs": "xfs"},
                     {"name": "cache", "device": "nvme0n1", "id": "Samsung_SSD_980_PRO_2TB_S6B0NX0R", "type": "Cache", "status": "DISK_OK", "color": "green-on",
                      "temp": 48.0, "spun_down": False, "errors": 0, "size": 2 * 10**12, "free": 0.9 * 10**12, "rotational": False, "fs": "btrfs"},
                     {"name": "flash", "device": "sda", "id": "SanDisk_Cruzer_Fit", "type": "Flash", "status": "DISK_OK", "color": "green-on",
@@ -435,3 +461,22 @@ def demo_modem() -> dict:
     return {"enabled": True, "ok": True, "error": None, "ts": t, "kind": "sagemcom", "url": "http://192.168.1.1",
             "rx_dbm": rx, "tx_dbm": round(7.9 + rnd.uniform(-0.3, 0.3), 2), "temp_c": round(51.5 + 2 * math.sin(t / 3600), 2), "rx_q": "ok",
             "fw": "SGCk10005096", "wan_ip": "203.0.113.25", "ipv6_prefix": "2001:db8:1234:5600::/56", "olt": "ALCL"}
+
+
+def demo_plug() -> dict:
+    return {"enabled": True, "ok": True, "error": None, "ts": time.time(), "url": "http://192.168.1.50", "kind": "Shelly (Gen2/3)",
+            "watts": round(_w(171, 22, 30, 3), 1), "kwh": 812.4}
+
+
+def demo_backups() -> dict:
+    now = time.time()
+    return {"appdata": {"first_ts": now - 40 * 86400, "count": 40, "last_ts": now - 6 * 3600, "last_ok_ts": now - 6 * 3600, "status": "ok", "msg": ""},
+            "fotos-offsite": {"first_ts": now - 60 * 86400, "count": 9, "last_ts": now - 2 * 86400, "last_ok_ts": now - 2 * 86400, "status": "ok", "msg": "", "days": 7},
+            "nextcloud-db": {"first_ts": now - 30 * 86400, "count": 25, "last_ts": now - 4.2 * 86400, "last_ok_ts": now - 4.2 * 86400, "status": "ok",
+                             "msg": "", "overdue": True}}
+
+
+def demo_updates() -> dict:
+    st = {n: "current" for n, _, _ in CONTAINERS}
+    st.update(plex="update", immich="update", **{"nas-pulse": "local"})
+    return {"checked_ts": time.time() - 3600, "items": {n: {"image": img, "status": st[n], "error": None} for n, img, _ in CONTAINERS}}

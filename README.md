@@ -12,6 +12,13 @@ Monitoring-Container für Unraid. Eine Weboberfläche, die zeigt:
 - **Strom** – CPU-Paket per Intel RAPL, Gesamtverbrauch über USV (apcupsd oder NUT) oder CPU + eingestellter Rest, Kosten heute/Woche/Monat/Jahr mit Hochrechnung, *geschätzter* Verbrauch pro Container/Dienst
 - **Temperaturen & Lüfter** – alle Sensoren (coretemp, NVMe, Mainboard, GPU), Plattentemperaturen aus Unraid
 - **Netzwerk** – jede Schnittstelle mit Auslastung, wer verbunden ist (SMB/NFS/SSH), offene Ports, Traffic je Container
+- **Plattengesundheit** – SMART-Werte (wiederzugewiesene, schwebende, unlesbare Sektoren, CRC, SSD-Abnutzung) mit Warnung, sobald eine Platte schlechter wird; liest Unraids eigene Prüfung, weckt keine Platte
+- **Speicher-Prognose** – Zuwachs pro Monat und „voll in ca. …“ für Array und Pools, aus dem Belegungsverlauf
+- **Schlafen & Aufwachen** – wie lange die Platten geschlafen haben, wie oft sie aufgewacht sind und wer sie vermutlich geweckt hat
+- **Backup-Wächter** – Backups melden sich per geheimer Adresse; Warnung, wenn eines ausbleibt oder fehlschlägt
+- **Container-Updates** – prüft alle 6 h, ob es neuere Images gibt (Docker Hub, ghcr.io, lscr.io …); Hinweis mit Link zu Unraid
+- **Wochenbericht** – jeden Montag per ntfy/Gotify/Discord: Strom und Kosten, Ausfälle, Spitzenlast, Plattentemperaturen, Speicher, Backups, Updates
+- **Messsteckdose** – Shelly (Gen1–3) oder Tasmota misst den echten Gesamtverbrauch, wenn keine USV da ist
 - **Glasfaser-Modem** – Sagemcom-Boxen (z. B. Fiber Box X6): Empfangs- und Sendepegel der Faser mit 24-h-Verlauf, Modultemperatur, Firmware, WAN-IP, IPv6-Präfix; Meldung bei schwachem Signal, Ausfall oder neuer IP. Ohne Passwort – nur was auch die Login-Seite zeigt
 - **UniFi** – UDM, UDM Pro/SE, UCG oder Cloud Key: alle Geräte mit Status, CPU, RAM, Firmware-Updates, Clients je Access Point und Switch, Internet-Durchsatz, Latenz, Anbieter, Clients nach Datenverkehr; Meldung, wenn ein Gerät ausfällt. Nur lesend, über den offiziellen API-Key
 - **Internet** – Online-Status, Latenz, Paketverlust, DNS, öffentliche IP, Ausfälle, Speedtest
@@ -106,6 +113,9 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 | `NP_TARIFF_CATEGORY` | `H4` | ElCom-Verbrauchsprofil H1–H8 |
 | `NP_VAT` | `8.1` | MWST in %, wird auf den ElCom-Tarif aufgeschlagen |
 | `NP_CURRENCY` | – | Leer = CHF mit Gemeinde, sonst €; oder fest `CHF`/`EUR` |
+| `NP_PLUG_URL` | – | Shelly-/Tasmota-Steckdose für den Gesamtverbrauch, z. B. `http://192.168.1.50` |
+| `NP_WEEKLY_REPORT` | `1` | Wochenbericht montags um 8 Uhr (braucht `NP_NOTIFY_URL`) |
+| `NP_BACKUP_MAX_DAYS` | `2` | Warnen, wenn ein Backup so viele Tage ausbleibt |
 | `NP_MODEM_URL` | – | Sagemcom-Glasfasermodem, z. B. `http://192.168.1.1` (geht auch in der Oberfläche) |
 | `NP_UNIFI_URL` | – | Adresse der UniFi-Konsole, z. B. `https://192.168.1.1` (geht auch in der Oberfläche) |
 | `NP_UNIFI_KEY` | – | API-Key aus UniFi Network → Control Plane → Integrations |
@@ -124,6 +134,23 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 | `NP_HISTORY_DAYS` | `7` | Aufbewahrung des Verlaufs |
 | `NP_INTERVAL` | `2` | Aktualisierung in Sekunden |
 | `NP_DEMO` | `0` | `1` = Demo-Daten (zum Ausprobieren ohne Unraid) |
+
+## Backups überwachen
+
+Unter **Speicher → Backups → Einrichten** steht eine geheime Adresse. Jedes Backup ruft sie nach dem Lauf auf, `NAME` ersetzt du durch einen eigenen Namen:
+
+```sh
+curl -fsS -m 10 "http://NAS:8765/api/hb/GEHEIM/appdata"
+```
+
+- **User Scripts**: die Zeile ans Ende des Backup-Skripts.
+- **Appdata Backup (Plugin)**: die Zeile in ein kleines Skript schreiben und als „Post-run script“ eintragen.
+- **Duplicati**: `send-http-url` = Adresse, `send-http-level` = `Success`.
+- Fehler melden: `?status=fail&msg=Text`. Seltene Backups: `?days=7` (sonst gilt Einstellungen → Backups, Standard 2 Tage).
+
+## Messsteckdose (Shelly / Tasmota)
+
+Ohne USV misst NAS Pulse nur den Prozessor. Hängt das NAS an einer Shelly- oder Tasmota-Steckdose, unter **Einstellungen → Strom → Messsteckdose** ihre Adresse eintragen (z. B. `http://192.168.1.50`), **Steckdose testen**, **Speichern**. Die Steckdose darf für das lokale Netz kein Passwort verlangen. Eine USV hat Vorrang.
 
 ## Modem einbinden (Sagemcom, z. B. Fiber Box)
 

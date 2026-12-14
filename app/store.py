@@ -91,6 +91,21 @@ class Store:
                 out[k] = [[r[0], round(r[1], 2), round(r[2], 2)] for r in cur.fetchall()]
         return {"bucket": bucket, "series": out}
 
+    def hourly_max_like(self, prefix: str, start: int, end: int) -> dict[str, float]:
+        with self.lock:
+            rows = self.db.execute("SELECT key, MAX(max) FROM hourly WHERE ts>=? AND ts<? AND key LIKE ? GROUP BY key",
+                                   (start, end, prefix + "%")).fetchall()
+        return {k[len(prefix):]: v for k, v in rows}
+
+    def event_counts(self, start: float, end: float) -> dict[str, int]:
+        with self.lock:
+            return dict(self.db.execute("SELECT level, COUNT(*) FROM events WHERE ts>=? AND ts<? GROUP BY level", (start, end)).fetchall())
+
+    def avg_since(self, key: str, since: float) -> float | None:
+        with self.lock:
+            v = self.db.execute("SELECT AVG(value) FROM metrics WHERE key=? AND ts>=?", (key, int(since))).fetchone()[0]
+        return v
+
     def keys(self, prefix: str) -> list[str]:
         with self.lock:
             return [r[0] for r in self.db.execute("SELECT DISTINCT key FROM metrics WHERE key LIKE ? AND ts > ?",

@@ -59,8 +59,14 @@ FIELDS: list[dict] = [
      "help": "Die ElCom veröffentlicht die Tarife ohne MWST. Schweiz seit 2024: 8,1 %"},
     {"key": "power_extra_w", "env": "NP_POWER_EXTRA_W", "group": "strom", "label": "Restlicher Verbrauch (ohne USV)", "type": "float", "min": 0, "max": 1000, "step": 1, "unit": "W",
      "help": "Ohne USV misst NAS Pulse nur den Prozessor. Trag hier den Rest ein (Platten, Mainboard, Netzteil – typisch 20–60 W), dann stimmen Verbrauch und Kosten besser. Mit USV unwichtig"},
+    {"key": "plug_url", "env": "NP_PLUG_URL", "group": "strom", "label": "Messsteckdose (Shelly / Tasmota)", "type": "url",
+     "help": "Misst den echten Verbrauch an der Steckdose, z. B. http://192.168.1.50. Gilt, wenn keine USV misst. Leer = aus"},
     {"key": "notify_url", "env": "NP_NOTIFY_URL", "group": "notify", "label": "Benachrichtigungs-Adresse", "type": "url", "secret": True,
      "help": "ntfy (https://ntfy.sh/geheimes-thema), Gotify (https://host/message?token=…) oder Discord-Webhook. Leer = aus"},
+    {"key": "weekly_report", "env": "NP_WEEKLY_REPORT", "group": "notify", "label": "Wochenbericht", "type": "bool",
+     "help": "Jeden Montag um 8 Uhr: Strom und Kosten, Ausfälle, Spitzenlast, Plattentemperaturen, Speicher, Backups, Updates"},
+    {"key": "backup_max_days", "env": "NP_BACKUP_MAX_DAYS", "group": "backup", "label": "Warnen, wenn kein Backup seit", "type": "float", "min": 0.5, "max": 60, "step": 0.5, "unit": "Tagen",
+     "help": "Gilt für alle Backups, die beim Melden keinen eigenen Wert (?days=7) mitschicken"},
     {"key": "t_cpu_temp", "env": "NP_ALERT_CPU_TEMP", "group": "alerts", "label": "CPU-Temperatur", "type": "float", "min": 50, "max": 110, "unit": "°C",
      "help": "Warnung, wenn die CPU 30 Sekunden lang so heiss ist"},
     {"key": "t_cpu_load", "env": "NP_ALERT_CPU_LOAD", "group": "alerts", "label": "CPU-Auslastung", "type": "float", "min": 10, "max": 100, "unit": "%",
@@ -140,8 +146,13 @@ class Settings:
         self.unifi_site = _env("NP_UNIFI_SITE", "")
         self.unifi_tls_verify = _env("NP_UNIFI_TLS_VERIFY", "0") == "1"
 
-        # Benachrichtigung (ntfy, Gotify, Discord)
+        # Benachrichtigung (ntfy, Gotify, Discord) und Wochenbericht
         self.notify_url = _env("NP_NOTIFY_URL", "")
+        self.weekly_report = _env("NP_WEEKLY_REPORT", "1") == "1"
+
+        # Messsteckdose (Shelly/Tasmota) als Strommessung ohne USV; Backup-Wächter
+        self.plug_url = _env("NP_PLUG_URL", "")
+        self.backup_max_days = float(_env("NP_BACKUP_MAX_DAYS", "2"))
 
         # Eingriffe
         self.allow_actions = _env("NP_ALLOW_ACTIONS", "1") == "1"

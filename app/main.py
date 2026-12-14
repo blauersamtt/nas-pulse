@@ -32,11 +32,13 @@ from .store import PERIODS, Alerts, Store, compute_stats, notify
 from .tariff import Tariff
 from .unifi import UniFi, describe_error as unifi_error
 from .modem import Modem, fetch_modem, describe_error as modem_error
+from .disks import DiskWatch
+from .extras import Backups, ImageUpdates, Plug, WeeklyReport, fetch_plug, plug_error
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -78,6 +80,17 @@ class Engine:
             self.procs = ProcCollector()
             self.docker = DockerMonitor(S.docker_sock)
             self.docker.on_event = self.event
+        self.plug = Plug()
+        self.plug.on_event = self.event
+        self.backups = Backups()
+        self.backups.on_event = self.event
+        self.diskwatch = DiskWatch(self.store, smart_reader=self.demo.smart if self.demo else None)
+        self.diskwatch.on_event = self.event
+        if self.demo and not self.diskwatch.wakes:
+            self.diskwatch.wakes.extend(self.demo.wakes())
+        self.updates = ImageUpdates(None if self.demo else self.docker)
+        self.updates.on_event = self.event
+        self.report = WeeklyReport(self)
         self.snap: dict = {}
         self.slow: dict = {"ups": None, "gpus": {"gpus": []}, "unraid": None, "connections": {}}
         self.security: dict = {"score": None, "findings": [], "checked_ts": None}
@@ -101,7 +114,8 @@ class Engine:
 
     # ------------------------------------------------------------------ Schleifen
     async def start(self) -> None:
-        self.tasks = [asyncio.create_task(self._guard(f)) for f in (self.fast_loop, self.docker_loop, self.slow_loop, self.inet_loop, self.security_loop, self.tariff.loop, self.unifi.loop, self.modem.loop)]
+        self.tasks = [asyncio.create_task(self._guard(f)) for f in (self.fast_loop, self.docker_loop, self.slow_loop, self.inet_loop, self.security_loop, self.tariff.loop, self.unifi.loop, self.modem.loop,
+                                                                    self.plug.loop, self.backups.loop, self.updates.loop, self.report.loop)]
 
     async def _guard(self, fn) -> None:
         while True:
@@ -145,6 +159,7 @@ class Engine:
                 self.procs.container_names = {c["id"]: c["name"] for c in self.containers}
                 if self._need_top and n % 6 == 0:
                     self.procs.pid_container = await self.docker.top_map()
+            self.updates.annotate(self.containers)
             n += 1
             await asyncio.sleep(5)
 
@@ -158,6 +173,11 @@ class Engine:
     async def slow_loop(self) -> None:
         while True:
             self.slow = await asyncio.to_thread(self._collect_slow)
+            if self.snap:
+                try:  # SMART, Schlafen/Aufwachen, Speicher-Prognose
+                    await asyncio.to_thread(self.diskwatch.update, self.slow.get("unraid"), self.snap)
+                except Exception:
+                    log.exception("Plattenauswertung fehlgeschlagen")
             await asyncio.sleep(10)
 
     async def inet_loop(self) -> None:
@@ -232,6 +252,10 @@ class Engine:
         ups = self.slow.get("ups")
         power["ups"] = ups
         power["total_w"] = ups["watts"] if ups and ups.get("watts") else None
+        power["total_src"] = "ups" if power["total_w"] is not None else None
+        power["plug"] = self.plug.state if self.plug.state.get("enabled") else None
+        if power["total_w"] is None and self.plug.watts() is not None:  # Messsteckdose statt USV
+            power["total_w"], power["total_src"] = round(self.plug.watts(), 1), "plug"
         # ohne USV: geschätzter Gesamtverbrauch = CPU-Paket + eingestellter Rest (Platten, Board, Netzteil)
         power["extra_w"] = S.power_extra_w
         power["est_total_w"] = round(pkg + S.power_extra_w, 1) if pkg is not None and power["total_w"] is None and S.power_extra_w > 0 else None
@@ -265,7 +289,9 @@ class Engine:
             "procs": sorted(self.all_procs, key=lambda p: -(p["cpu"] + (p["read_bps"] + p["write_bps"]) / 5e6))[:80],
             "security": {k: v for k, v in self.security.items() if k != "logins"},
             "actions_enabled": S.allow_actions, "price_kwh": self.tariff.price(), "currency": self.tariff.currency,
-            "unifi": self.unifi.state, "modem": self.modem.state,
+            "unifi": self.unifi.state, "modem": self.modem.state, "diskwatch": self.diskwatch.state,
+            "backups": self.backups.view(),
+            "updates": {k: self.updates.state.get(k) for k in ("checked_ts", "running")},
         }
         snap["groups"] = [{**g, "procs": g["procs"][:6]} for g in groups[:60]]
         snap["insights"] = self.insights(snap, groups)
@@ -393,6 +419,7 @@ class Engine:
         for d in ((snap["disks"].get("unraid") or {}).get("devices") or []):
             if d["temp"] is not None:
                 v[f"disk_t:{d['name']}"] = d["temp"]
+        v.update(DiskWatch.history_values((snap["disks"] or {}).get("unraid")))
         for gpu in snap["gpus"]:
             if gpu.get("util") is not None:
                 v[f"gpu:{gpu['name']}"] = gpu["util"]
@@ -617,6 +644,8 @@ async def settings_set(request: Request, body: dict = Body(...)):
     changed = [FIELD[k]["label"] for k in before if k not in errors and getattr(S, k) != before[k]]
     if changed:  # Werte selbst nicht ins Protokoll (Benachrichtigungs-URL enthält oft ein Token)
         engine.store.add_event("info", "audit", "Einstellungen geändert: " + ", ".join(changed))
+    if not S.demo and "plug_url" in changes and "plug_url" not in errors:
+        asyncio.get_running_loop().create_task(engine.plug.poll())
     if not S.demo and "modem_url" in changes and "modem_url" not in errors:
         asyncio.get_running_loop().create_task(engine.modem.poll())
     if not S.demo and any(k.startswith("unifi_") and k not in errors for k in changes):
@@ -643,6 +672,78 @@ async def settings_modem_test(request: Request, body: dict = Body(default={})):
         except Exception as e:
             raise HTTPException(502, modem_error(e))
     return {"ok": True, "rx_dbm": st["rx_dbm"], "temp_c": st["temp_c"], "fw": st["fw"]}
+
+
+@app.post("/api/settings/plug-test")
+async def settings_plug_test(request: Request, body: dict = Body(default={})):
+    """Messsteckdose abfragen, ohne zu speichern."""
+    require_setting(request)
+    if S.demo:
+        from .demo import demo_plug
+        return {"ok": True, **{k: demo_plug()[k] for k in ("kind", "watts", "kwh")}}
+    try:
+        url = S.coerce("plug_url", str(body.get("url") or S.plug_url or "").strip())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not url:
+        raise HTTPException(400, "Adresse der Steckdose eintragen, z. B. http://192.168.1.50")
+    try:
+        d = await fetch_plug(url)
+    except Exception as e:
+        raise HTTPException(502, plug_error(e))
+    return {"ok": True, **d}
+
+
+# ---------------------------------------------------------------------- Backups (Heartbeat), Updates, Wochenbericht
+@app.api_route("/api/hb/{token}/{job}", methods=["GET", "POST"])
+async def backup_ping(token: str, job: str, status: str = "ok", msg: str = "", days: float | None = None):
+    """Ohne Anmeldung: das geheime Token in der Adresse ist der Schlüssel (für Skripte und Backup-Programme)."""
+    if not hmac.compare_digest(token.encode(), engine.backups.token.encode()):
+        raise HTTPException(404, "Unbekannt")
+    try:
+        engine.backups.ping(job, ok=status.lower() not in ("fail", "failed", "error", "1"), msg=msg, days=days)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@app.get("/api/backups")
+async def backups_get(request: Request):
+    require(request)
+    return {"token": engine.backups.token, "jobs": engine.backups.view(), "max_days": S.backup_max_days}
+
+
+@app.delete("/api/backups/{job}")
+async def backups_delete(request: Request, job: str):
+    require_setting(request)
+    engine.backups.delete(job)
+    engine.store.add_event("info", "audit", f"Backup-Überwachung „{job[:40]}“ entfernt")
+    return {"jobs": engine.backups.view()}
+
+
+@app.post("/api/updates/check")
+async def updates_check(request: Request):
+    require_setting(request)
+    if not S.demo:
+        await engine.updates.check()
+        engine.updates.annotate(engine.containers)
+    return {"checked_ts": engine.updates.state.get("checked_ts"), "items": engine.updates.state.get("items")}
+
+
+@app.get("/api/report/preview")
+async def report_preview(request: Request):
+    require(request)
+    title, text = await asyncio.to_thread(engine.report.build)
+    return {"title": title, "text": text}
+
+
+@app.post("/api/report/send")
+async def report_send(request: Request):
+    require_setting(request)
+    err = await engine.report.send()
+    if err:
+        raise HTTPException(502, err)
+    return {"ok": True}
 
 
 @app.get("/api/unifi")
@@ -763,6 +864,7 @@ async def stats(request: Request, period: str = "day", d: str | None = None):
     res = await asyncio.to_thread(_stats, period, d)
     res["currency"] = engine.tariff.currency
     res["extra_w"] = S.power_extra_w
+    res["meter"] = "plug" if S.plug_url and not (engine.snap.get("power") or {}).get("ups") else "ups"
     return res
 
 

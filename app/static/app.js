@@ -217,7 +217,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ------------------------------------------------------------------ Diagramme */
-const niceMax = (v) => { const p = 10 ** Math.floor(Math.log10(v)); const n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; };
+const niceMax = (v) => { const p = 10 ** Math.floor(Math.log10(v)); const n = v / p; return ([1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10].find((x) => n <= x + 1e-9) || 10) * p; };
 // Farben aus den CSS-Tokens lesen, damit Palette und Hell/Dunkel auch im Canvas gelten
 const tok = (c, cs = getComputedStyle(document.documentElement)) => { const m = /^var\((--[\w-]+)\)$/.exec(c || ''); return m ? cs.getPropertyValue(m[1]).trim() : c; };
 function withA(c, a) {
@@ -417,7 +417,7 @@ function hbars(box, cols, o) {
   if (!box) return;
   const n = cols.length;
   if (box._n !== n) {
-    box._n = n; box._pinned = box._shown = o.pin ?? n - 1;
+    box._n = n; box._pinned = null; box._shown = o.pin ?? n - 1; box.classList.add('hb-idle');
     box.innerHTML = `<div class="hb"><div class="hb-plot"><div class="hb-axis">${'<div><i></i><span></span></div>'.repeat(5)}</div>
       <div class="hb-avg"><span></span></div>
       <div class="hb-cols" style="--n:${n}" role="group">
@@ -426,13 +426,20 @@ function hbars(box, cols, o) {
         <div class="hb-tip"><div class="tip"></div></div></div></div></div>`;
     const area = box.querySelector('.hb-cols');
     const at = (x) => { const r = area.getBoundingClientRect(); return Math.max(0, Math.min(n - 1, Math.floor(((x - r.left) / r.width) * n))); };
-    area.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') { const i = at(e.clientX); if (i !== box._shown) hbShow(box, i); } });
-    area.addEventListener('pointerleave', () => hbShow(box, box._pinned));
-    area.addEventListener('click', (e) => { box._pinned = at(e.clientX); hbShow(box, box._pinned); });
-    area.addEventListener('focusin', (e) => { const b = e.target.closest('.hb-col'); if (b) hbShow(box, +b.dataset.i); });
+    const idle = (on) => box.classList.toggle('hb-idle', on);
+    area.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') { const i = at(e.clientX); idle(false); if (i !== box._shown) hbShow(box, i); } });
+    area.addEventListener('pointerleave', () => { if (box._pinned == null) idle(true); else hbShow(box, box._pinned); });
+    area.addEventListener('click', (e) => {
+      const i = at(e.clientX);
+      if (box._pinned === i) { box._pinned = null; if (e.pointerType !== 'mouse') idle(true); return; }
+      box._pinned = i; idle(false); hbShow(box, i);
+    });
+    area.addEventListener('focusin', (e) => { const b = e.target.closest('.hb-col'); if (b && e.target.matches(':focus-visible')) { idle(false); hbShow(box, +b.dataset.i); } });
+    area.addEventListener('focusout', () => { if (box._pinned == null && !area.matches(':hover')) idle(true); });
+    document.addEventListener('pointerdown', (e) => { if (box.isConnected && !area.contains(e.target) && box._pinned != null) { box._pinned = null; idle(true); } });
     area.addEventListener('keydown', (e) => {
       const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!d) return;
-      e.preventDefault(); box._pinned = Math.max(0, Math.min(n - 1, box._shown + d)); area.querySelectorAll('.hb-col')[box._pinned].focus();
+      e.preventDefault(); box._pinned = Math.max(0, Math.min(n - 1, box._shown + d)); idle(false); area.querySelectorAll('.hb-col')[box._pinned].focus(); hbShow(box, box._pinned);
     });
     void box.offsetWidth;
   }
@@ -443,7 +450,7 @@ function hbars(box, cols, o) {
     c.querySelector('.fill').style.transform = `translateY(${v == null ? 100 : (1 - Math.min(1, v / o.max)) * 100}%)`;
     c.querySelector('.fill').style.transitionDelay = box._drawn ? `${i * 15}ms` : `${300 + i * 35}ms`;
     c.querySelector('.lbl').textContent = cols[i].label;
-    c.setAttribute('aria-label', cols[i].aria); c.tabIndex = i === box._pinned ? 0 : -1;
+    c.setAttribute('aria-label', cols[i].aria); c.tabIndex = i === (box._pinned ?? box._shown) ? 0 : -1;
   });
   box._drawn = true;
   const H = box.querySelector('.hb-plot').clientHeight || 230, avg = box.querySelector('.hb-avg');
@@ -733,8 +740,8 @@ PAGES.overview = {
     const t = sens.cpu_temp, crit = sens.cpu_crit || 100;
     const old = b.length > 40 ? b.slice(0, 15) : null, avgOld = (k) => (old ? old.reduce((a, x) => a + (x[k] || 0), 0) / old.length : null);
     const sample = (k, n) => { if (!b.length) return Array(n).fill(0); const st = Math.max(1, Math.floor(b.length / n)); const out = []; for (let i = n - 1; i >= 0; i--) { const sl = b.slice(Math.max(0, b.length - (i + 1) * st), b.length - i * st); out.push(sl.length ? sl.reduce((a, x) => a + (x[k] || 0), 0) / sl.length : 0); } return out; };
-    const watts = pw.ups?.watts ?? pw.est_total_w ?? pw.cpu_package, wkey = pw.ups?.watts != null ? 'ups' : 'pkg';
-    const wextra = pw.ups?.watts == null && pw.est_total_w != null ? pw.extra_w || 0 : 0;
+    const watts = pw.total_w ?? pw.est_total_w ?? pw.cpu_package, wkey = pw.total_w != null ? 'ups' : 'pkg';
+    const wextra = pw.total_w == null && pw.est_total_w != null ? pw.extra_w || 0 : 0;
     const rxM = s.net.rx_bps * 8 / 1e6, big = rxM >= 1000;
     const vs = 'im Vergleich zu vor ~10 Minuten';
     tiles('tiles', [
@@ -743,7 +750,7 @@ PAGES.overview = {
         alarm: cpu.throttling || (t != null && t >= crit - 3), viz: { type: 'spark', values: sample('cpu', 8) }, more: 'Kerne & Temperatur', go: 'cpu' },
       { id: 'mem', tone: 'mint', label: 'Arbeitsspeicher', tip: 'Belegter RAM inkl. Docker. ZFS-ARC zählt als frei, weil er bei Bedarf schrumpft.', value: mem.percent, fmt: n0, unit: '%',
         sub: `<span>${fmtB(mem.used)} von ${fmtB(mem.total)}</span>`, alarm: mem.percent >= 90, viz: { type: 'ring', value: mem.percent }, more: 'Prozesse', go: 'processes' },
-      { id: 'pw', tone: 'lemon', label: 'Stromverbrauch', tip: pw.ups?.watts != null ? 'Gesamtverbrauch laut USV.' : wextra ? `Geschätzt: Prozessor (gemessen) + ${n0(wextra)} W für Platten, Mainboard und Netzteil (Einstellungen → Strom).` : 'Nur der Prozessor (Intel RAPL). Gesamtverbrauch gibt es mit einer USV, oder trag unter Einstellungen → Strom den restlichen Verbrauch ein.', value: watts, fmt: n0, unit: ' W',
+      { id: 'pw', tone: 'lemon', label: 'Stromverbrauch', tip: pw.total_w != null ? (pw.total_src === 'plug' ? 'Gesamtverbrauch laut Messsteckdose.' : 'Gesamtverbrauch laut USV.') : wextra ? `Geschätzt: Prozessor (gemessen) + ${n0(wextra)} W für Platten, Mainboard und Netzteil (Einstellungen → Strom).` : 'Nur der Prozessor (Intel RAPL). Gesamtverbrauch gibt es mit einer USV, oder trag unter Einstellungen → Strom den restlichen Verbrauch ein.', value: watts, fmt: n0, unit: ' W',
         sub: `${delta(old && watts != null ? watts - avgOld(wkey) : null, ' W', vs)}<span>${watts != null ? money((watts * 24) / 1000 * (s.price_kwh || 0.3)) + '/Tag' : 'keine Messung'}</span>`,
         viz: { type: 'bars', values: sample(wkey, 5).map((v) => v + wextra) }, more: 'Strom & Kosten', go: 'power' },
       { id: 'net', tone: 'coral', label: 'Netzwerk ↓', tip: 'Empfangen über alle echten Netzwerkkarten. Darunter: gesendet.', value: big ? rxM / 1000 : rxM, fmt: big ? (v) => n1(v, 2) : (v) => (v < 10 ? n1(v) : n0(v)), unit: big ? ' Gbit/s' : ' Mbit/s',
@@ -850,6 +857,7 @@ PAGES.services = {
         if (c.restart_count >= 3) hints.push(tag(`${c.restart_count} Neustarts`, 'warn'));
         if (c.oom_killed) hints.push(tag('OOM', 'crit'));
         if (c.image_created && now_ - c.image_created > 365 * 86400) hints.push(tag(`Image ${Math.round((now_ - c.image_created) / 86400)} T alt`, 'warn'));
+        if (c.update === 'update') hints.push(`<a class="tag acc" href="${unraidDocker()}" target="_blank" rel="noopener" data-tip="In Unraid unter Docker → Apply Update">Update verfügbar</a>`);
         if (c.self) hints.push(tag('dieses Tool', 'info'));
         const memPct = c.mem_limit ? (c.mem / c.mem_limit) * 100 : 0;
         h += `<tr><td><span class="dot ${esc(c.state)}" title="${esc(c.status)}"></span></td>
@@ -864,7 +872,8 @@ PAGES.services = {
       h += '</tbody></table></div>';
       setSlot('containers', cs.length ? h : '<div class="empty">Keine Container gefunden</div>');
       const r = cs.filter((c) => c.state === 'running').length;
-      setSlot('csum', `${r} laufen · ${cs.length - r} gestoppt · CPU-Werte in % der gesamten CPU (K = Kerne)`);
+      const nu = cs.filter((c) => c.update === 'update').length, uc = s.updates || {};
+      setSlot('csum', `${r} laufen · ${cs.length - r} gestoppt · ${nu ? `<a href="${unraidDocker()}" target="_blank" rel="noopener"><b>${nu} Update${nu > 1 ? 's' : ''}</b></a> · ` : ''}<span data-tip="${uc.checked_ts ? 'Updates zuletzt geprüft ' + esc(ago(uc.checked_ts)) : 'Updates noch nicht geprüft'}">${uc.running ? 'prüfe Updates…' : `<button class="linkbtn" data-act="upd:check">Updates prüfen</button>`}</span> · CPU in % der gesamten CPU (K = Kerne)`);
     }
     setSlot('vms', groupTable(sticky('vms', s.groups.filter((g) => g.kind === 'vm'), (g) => g.key, gscore), { limit: 20 }).replace('Keine Daten', 'Keine laufenden VMs'));
     setSlot('sys', groupTable(sticky('sys', s.groups.filter((g) => ['system', 'kernel', 'host'].includes(g.kind) && (g.cpu >= 0.05 || g.read_bps + g.write_bps > 1e5)), (g) => g.key, gscore), { limit: 25 }));
@@ -1059,8 +1068,15 @@ PAGES.unifi = {
 PAGES.storage = {
   title: 'Speicher & Array',
   sub: 'Platten, Parität und wer gerade liest oder schreibt.',
-  mount: () => `<div data-slot="parity"></div><div class="panel mb"><h2>Platten</h2><div data-slot="disks"></div></div><div class="panel"><h2>Festplatten-Aktivität (live)</h2><div data-slot="io"></div></div>`,
+  mount: () => `<div data-slot="parity"></div>
+    <div class="panel mb"><div class="panel-h">Speicher-Prognose ${info('Aus dem Verlauf der Belegung: Wie schnell wächst der Speicher, und wann ist er voll? Rechnet mit den letzten 60 Tagen.')}</div><div data-slot="cap"></div></div>
+    <div class="panel mb"><h2>Platten</h2><div data-slot="disks"></div></div>
+    <div class="panel mb"><div class="panel-h">Plattengesundheit (SMART) ${info('Unraid prüft die SMART-Werte selbst regelmässig. NAS Pulse liest das Ergebnis, merkt sich den Stand und warnt, sobald sich ein Wert verschlechtert. Schlafende Platten werden dafür nicht geweckt.')}</div><div data-slot="smart"></div></div>
+    <div class="grid g2 mb hlists"><div class="panel"><div class="panel-h">Schlafen & Aufwachen (24 h) ${info('Wie lange die Festplatten geschlafen haben und wer sie geweckt hat. Jedes Aufwachen kostet Strom und Zeit – oft sind es Medienscans, Downloads oder der Mover.')}</div><div data-slot="sleep"></div></div>
+      <div class="panel"><div class="panel-h">Backups ${info('Jedes Backup meldet sich nach dem Lauf bei NAS Pulse. Bleibt die Meldung aus, gibt es eine Warnung.')}<span class="right"><button class="btn small" data-act="bk:help">Einrichten</button></span></div><div data-slot="backups"></div><div data-slot="bkhelp"></div></div></div>
+    <div class="panel"><h2>Festplatten-Aktivität (live)</h2><div data-slot="io"></div></div>`,
   update(s) {
+    this.extras(s);
     const ur = s.disks.unraid, io = s.disks.io || [];
     const iom = Object.fromEntries(io.map((d) => [d.name, d]));
     if (!ur) {
@@ -1090,7 +1106,75 @@ PAGES.storage = {
       <td>${d.util != null ? `<div class="cell-bar">${bar(d.util)}<span class="small num">${n0(d.util)} %</span></div>` : '–'}</td></tr>`).join('')}</tbody></table></div>
       <div class="muted small" style="margin-top:6px">Wer liest/schreibt? → Übersicht bzw. Prozesse (Spalten Lesen/Schreiben).</div>` : '<div class="empty">Keine Daten</div>');
   },
+  extras(s) {
+    const dw = s.diskwatch || {};
+    // Prognose
+    const cap = dw.capacity || [];
+    setSlot('cap', cap.length ? `<div class="capgrid">${cap.map((c) => {
+      const st = c.status, cls = st === 'crit' ? 'crit' : st === 'warn' ? 'warn' : '';
+      const big = st === 'collect' ? 'sammelt Daten' : st === 'flat' ? 'wächst kaum' : c.days_left > 3650 ? 'über 10 Jahre' : fmtDays(c.days_left);
+      const sub = st === 'collect' ? `Prognose nach 2 Tagen Aufzeichnung${c.span_days ? ` (bisher ${n1(c.span_days, 1)} Tage)` : ''}`
+        : st === 'flat' ? 'kein messbarer Zuwachs in den letzten Wochen' : `voll ca. ${new Date(c.full_ts * 1000).toLocaleDateString('de-DE', { month: 'long', year: 'numeric' })} · +${fmtD(c.per_day * 30)} pro Monat`;
+      return `<div class="capcard ${cls}"><div class="l">${esc(c.name)}</div><div class="v">${esc(big)}</div>
+        <div class="cell-bar">${bar(c.pct, lvl(c.pct, 80, 92))}<span class="small num">${n0(c.pct)} %</span></div>
+        <div class="muted small">${fmtD(c.used)} von ${fmtD(c.size)} belegt · ${esc(sub)}</div></div>`; }).join('')}</div>`
+      : '<div class="empty">Keine Belegungsdaten – Unraid-Status wird gebraucht.</div>');
+    // SMART
+    const sm = dw.smart || [];
+    const A = (a, k) => (a[k] == null ? '–' : n0(a[k]));
+    setSlot('smart', dw.smart_src === false ? '<div class="empty">Unraid liefert keine SMART-Daten unter <code>/var/local/emhttp/smart</code> – meist erst nach dem ersten Array-Start vorhanden.</div>'
+      : sm.length ? `<div class="tbl-wrap"><table class="utbl"><thead><tr><th>Platte</th><th>Zustand</th><th class="r">Betriebsstunden</th><th class="r" data-tip="wiederzugewiesene Sektoren">Realloc.</th><th class="r" data-tip="schwebende Sektoren – wichtigster Frühwarnwert">Schwebend</th><th class="r" data-tip="nicht lesbare / nicht korrigierbare Sektoren">Unlesbar</th><th class="r" data-tip="Übertragungsfehler – meist Kabel oder Stecker">CRC</th><th class="r" data-tip="SSD: Abnutzung">Abnutzung</th><th>seit Beobachtung</th></tr></thead><tbody>
+        ${sm.map((d) => { const a = d.attrs || {}, dl = Object.entries(d.delta || {});
+          return `<tr><td><span class="dot ${d.level === 'ok' ? 'ok' : d.level}"></span> <b>${esc(d.name)}</b></td>
+          <td>${tag(d.level === 'ok' ? (a.health === 'FAILED' ? 'FAILED' : 'gut') : d.level === 'warn' ? 'beobachten' : 'ersetzen planen', d.level === 'ok' ? 'ok' : d.level)}</td>
+          <td class="r small">${a.hours != null ? `${n0(a.hours)} h <span class="muted">(${n1(a.hours / 8766, 1)} J.)</span>` : '–'}</td>
+          <td class="r ${a.realloc ? 't-warn' : ''}">${d.nvme ? '–' : A(a, 'realloc')}</td><td class="r ${a.pending ? 't-crit' : ''}">${d.nvme ? '–' : A(a, 'pending')}</td>
+          <td class="r ${a.offline_unc || a.uncorrect || a.media_err ? 't-crit' : ''}">${d.nvme ? A(a, 'media_err') : n0((a.offline_unc || 0) + (a.uncorrect || 0))}</td>
+          <td class="r ${a.crc ? 't-warn' : ''}">${d.nvme ? '–' : A(a, 'crc')}</td><td class="r">${d.nvme ? `${A(a, 'wear')} %` : '–'}</td>
+          <td class="small">${dl.length ? dl.map(([k, v]) => `<span class="${v > 0 ? 't-warn' : ''}">${v > 0 ? '+' : ''}${n0(v)} ${esc(SMART_L[k] || k)}</span>`).join(', ') : `<span class="muted">unverändert seit ${new Date(d.since * 1000).toLocaleDateString('de-DE')}</span>`}</td></tr>`; }).join('')}
+        </tbody></table></div><div class="muted small" style="margin-top:6px">Wiederzugewiesene Sektoren sind nicht sofort ein Problem – wichtig ist, ob es <b>mehr</b> werden. Schwebende oder unlesbare Sektoren: Backup prüfen und Ersatz bestellen.</div>`
+      : '<div class="empty">Noch keine SMART-Werte gelesen – kommt nach ein paar Minuten.</div>');
+    // Schlafen & Aufwachen
+    const sl = dw.sleep || [];
+    setSlot('sleep', sl.length ? `<table><thead><tr><th>Platte</th><th>jetzt</th><th>geschlafen</th><th class="r">geweckt</th><th>meist durch</th></tr></thead><tbody>
+      ${sl.map((d) => `<tr><td><b>${esc(d.name)}</b></td><td>${d.asleep ? tag('schläft', 'info') : tag('läuft')}</td>
+        <td>${d.sleep_pct != null ? `<div class="cell-bar">${bar(d.sleep_pct, 'accent')}<span class="small num">${n0(d.sleep_pct)} %</span></div>` : '–'}</td>
+        <td class="r">${d.wakes}×</td><td class="small">${d.causes?.length ? d.causes.map(([n, k]) => `${esc(n)}${k > 1 ? ` <span class="muted">${k}×</span>` : ''}`).join(', ') : '<span class="muted">–</span>'}</td></tr>`).join('')}</tbody></table>
+      ${(dw.wakes || []).length ? `<div class="muted small" style="margin:12px 0 4px">Zuletzt aufgewacht</div><div class="wakes">${dw.wakes.slice(0, 6).map((w) => `<div><span class="muted small">${fmtTime(w.ts)}</span> <b>${esc(w.disk)}</b> ← ${w.by?.length ? w.by.map(esc).join(', ') : '<span class="muted">unbekannt</span>'}</div>`).join('')}</div>` : ''}
+      <div class="muted small" style="margin-top:8px">„Geweckt durch“ ist eine Schätzung: wer im Moment des Aufwachens auf Platten zugegriffen hat.</div>`
+      : '<div class="empty">Keine drehenden Platten gefunden.</div>');
+    // Backups
+    const bk = s.backups || [];
+    setSlot('backups', bk.length ? `<table><thead><tr><th>Backup</th><th>zuletzt erfolgreich</th><th>Status</th><th></th></tr></thead><tbody>
+      ${bk.map((b) => `<tr><td><b>${esc(b.name)}</b><div class="muted small">alle ${b.days < 1 ? n0(b.days * 24) + ' h' : n1(b.days, b.days % 1 ? 1 : 0) + ' Tage'} erwartet · ${n0(b.count)} Meldungen</div></td>
+        <td class="small">${b.last_ok_ts ? `${fmtTime(b.last_ok_ts)}<div class="muted">${ago(b.last_ok_ts)}</div>` : '<span class="muted">noch nie</span>'}</td>
+        <td>${b.overdue ? tag('überfällig', 'crit') : b.status === 'fail' ? tag('Fehler', 'crit') : tag('ok', 'ok')}${b.status === 'fail' && b.msg ? `<div class="muted small">${esc(b.msg)}</div>` : ''}</td>
+        <td class="r"><button class="btn small icon" data-act="bk:del" data-job="${esc(b.name)}" aria-label="Überwachung entfernen" data-tip="Überwachung entfernen">${ico('xc')}</button></td></tr>`).join('')}</tbody></table>`
+      : '<div class="empty">Noch kein Backup hat sich gemeldet. Unter „Einrichten“ steht, wie das geht.</div>');
+  },
 };
+
+const SMART_L = { realloc: 'Realloc.', pending: 'schwebend', offline_unc: 'unlesbar', uncorrect: 'unkorrigierbar', media_err: 'Medienfehler', crc: 'CRC' };
+const fmtDays = (d) => (d == null ? '–' : d < 60 ? `${n0(d)} Tage` : d < 730 ? `${n0(d / 30.4)} Monate` : `${n1(d / 365, 1)} Jahre`);
+const BACKUP = {
+  async help() {
+    const box = $('#page [data-slot="bkhelp"]'); if (!box) return;
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    try {
+      const r = await api('/api/backups');
+      const url = `${location.origin}/api/hb/${r.token}/NAME`;
+      box.innerHTML = `<div class="bkhelp"><p>Jedes Backup ruft nach dem Lauf diese Adresse auf – <b>NAME</b> durch einen eigenen Namen ersetzen (z. B. <code>appdata</code>). Die Adresse ist geheim, wie ein Passwort.</p>
+        <div class="copyrow"><code id="bk-url">${esc(url)}</code><button class="btn small" data-act="bk:copy">Kopieren</button></div>
+        <ul class="steps"><li><b>User Scripts</b> (nach dem Backup-Befehl): <code>curl -fsS -m 10 "${esc(url.replace('NAME', 'mein-backup'))}"</code></li>
+        <li><b>Appdata Backup (Plugin)</b>: die curl-Zeile in ein kleines Skript schreiben (z. B. <code>/boot/config/hb-appdata.sh</code>) und es als „Post-run script“ eintragen.</li>
+        <li><b>Duplicati</b>: Erweiterte Optionen → <code>send-http-url</code> = Adresse und <code>send-http-level</code> = <code>Success</code>, damit nur erfolgreiche Läufe zählen.</li>
+        <li><b>Fehler melden</b>: <code>?status=fail&amp;msg=Text</code> anhängen. <b>Seltene Backups</b>: <code>?days=7</code> anhängen.</li></ul>
+        <div class="muted small">Ohne eigenen Wert warnt NAS Pulse nach ${n1(r.max_days, r.max_days % 1 ? 1 : 0)} Tagen ohne Meldung (Einstellungen → Backups).</div></div>`;
+    } catch (e) { toast(e.message, true); }
+  },
+};
+
+const unraidDocker = () => `http://${location.hostname}/Docker`;
 
 /* ------------------------------------------------------------------ Strompreis (ElCom) */
 const CUR = () => S.snap?.currency || '€';
@@ -1212,7 +1296,8 @@ const SETTINGS = {
   },
   renderGroup(group) {
     const box = $(`#page [data-slot="sg-${group}"]`); if (!box || !this.st) return;
-    box.innerHTML = group === 'notify' ? this.form('notify', '<button class="btn small" type="button" data-ntest>Testnachricht senden</button>')
+    box.innerHTML = group === 'notify' ? this.form('notify', '<button class="btn small" type="button" data-ntest>Testnachricht senden</button><button class="btn small" type="button" data-act="rp:preview">Wochenbericht ansehen</button><button class="btn small" type="button" data-act="rp:send">Wochenbericht jetzt senden</button>') + '<div data-slot="rp-prev"></div>'
+      : group === 'strom' ? this.form('strom', '<button class="btn small" type="button" data-ptest>Steckdose testen</button>')
       : group === 'modem' ? this.form('modem', '<button class="btn small" type="button" data-mtest>Verbindung testen</button>')
       : group === 'unifi' ? this.form('unifi', '<button class="btn small" type="button" data-utest>Verbindung testen</button>') : this.form(group);
   },
@@ -1228,7 +1313,7 @@ const SETTINGS = {
       <div class="muted small" style="margin-top:10px">Passwort vergessen? Auf dem Server <code>/mnt/user/appdata/nas-pulse/password.json</code> löschen und den Container neu starten – dann gilt wieder das Passwort aus dem Template.</div></form>`;
   },
   renderAll() {
-    ['strom', 'modem', 'unifi', 'notify', 'actions', 'alerts', 'history', 'internet', 'ups'].forEach((g) => this.renderGroup(g));
+    ['strom', 'modem', 'unifi', 'notify', 'backup', 'actions', 'alerts', 'history', 'internet', 'ups'].forEach((g) => this.renderGroup(g));
     if (S.scrollUnifi) { S.scrollUnifi = false; $('#sg-unifi-panel')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
     this.renderPw();
     setSlot('sg-container', `<div class="kv"><div>Port</div><div>${esc(this.st.container.port)}</div><div>Datenordner im Container</div><div>${esc(this.st.container.data_dir)}</div></div>
@@ -1282,6 +1367,17 @@ const SETTINGS = {
     root.addEventListener('click', async (e) => {
       const r = e.target.closest('[data-reset]');
       if (r) { const f = r.closest('.sform'); this.save(f.dataset.group, { [r.dataset.reset]: null }); return; }
+      const pt = e.target.closest('[data-ptest]');
+      if (pt) {
+        const f = pt.closest('.sform'), msg = f.querySelector('.sf-msg');
+        pt.disabled = true; msg.textContent = 'verbinde…';
+        try {
+          const r = await api('/api/settings/plug-test', { method: 'POST', body: { url: f.elements.plug_url.value.trim() } });
+          msg.textContent = '';
+          toast(`${r.kind}: ${n1(r.watts, 1)} W${r.kwh != null ? `, Zähler ${n1(r.kwh, 1)} kWh` : ''}. Jetzt speichern.`);
+        } catch (er) { msg.textContent = ''; toast(er.message, true); } finally { pt.disabled = false; }
+        return;
+      }
       const mt = e.target.closest('[data-mtest]');
       if (mt) {
         const f = mt.closest('.sform'), msg = f.querySelector('.sf-msg');
@@ -1335,7 +1431,8 @@ PAGES.settings = {
     <div class="panel mb"><h2>Modem ${info('Sagemcom-Glasfasermodem (z. B. Fiber Box): Signalpegel, Temperatur und WAN-IP auf der Seite „Netzwerk“.')}</h2><div data-slot="sg-modem"><div class="empty">lade…</div></div></div>
     <div class="panel mb" id="sg-unifi-panel"><h2>UniFi ${info('UDM, UDM Pro/SE, UCG oder Cloud Key: Geräte, Clients und Internet auf der Seite „UniFi-Netz“. NAS Pulse liest nur.')}</h2><div data-slot="sg-unifi"><div class="empty">lade…</div></div></div>
     <div class="grid g2 mb"><div class="panel"><h2>Benachrichtigungen</h2><div class="muted small mb">Bei Warnungen (Temperatur, Ausfall, Sicherheit) eine Nachricht aufs Handy.</div><div data-slot="sg-notify"><div class="empty">lade…</div></div></div>
-      <div class="panel"><h2>Eingriffe</h2><div data-slot="sg-actions"><div class="empty">lade…</div></div></div></div>
+      <div class="panel"><h2>Eingriffe</h2><div data-slot="sg-actions"><div class="empty">lade…</div></div>
+        <div class="sdiv"></div><h2>Backups ${info('Wie lange ein Backup ausbleiben darf, bevor NAS Pulse warnt. Einrichten unter Speicher → Backups.')}</h2><div data-slot="sg-backup"><div class="empty">lade…</div></div></div></div>
     <div class="panel mb"><h2>Warnschwellen</h2><div data-slot="sg-alerts"><div class="empty">lade…</div></div></div>
     <div class="grid g2 mb"><div class="panel"><h2>Verlauf &amp; Aktualisierung</h2><div data-slot="sg-history"><div class="empty">lade…</div></div></div>
       <div class="panel"><h2>Internet-Prüfung</h2><div data-slot="sg-internet"><div class="empty">lade…</div></div></div></div>
@@ -1368,20 +1465,21 @@ PAGES.power = {
           <span class="s">${x.kwh != null ? n1(x.kwh, x.kwh < 10 ? 2 : 1) + ' kWh' : 'noch keine Daten'}</span>
           ${x.forecast ? `<span class="s">Hochrechnung ${m(x.forecast.cost)}</span>` : ''}</button>`; }).join(''));
       const src = r.year.source;
-      setSlot('costnote', src === 'ups' ? 'Gemessen von der USV.' : src === 'pkg' ? (r.extra_w ? `Prozessor gemessen + ${n0(r.extra_w)} W restlicher Verbrauch (Einstellungen → Strom).`
+      setSlot('costnote', src === 'ups' ? (S.snap?.power?.total_src === 'plug' ? 'Gemessen von der Messsteckdose.' : 'Gemessen von der USV.') : src === 'pkg' ? (r.extra_w ? `Prozessor gemessen + ${n0(r.extra_w)} W restlicher Verbrauch (Einstellungen → Strom).`
         : 'Nur der Prozessor ist gemessen – Platten, Mainboard und Netzteil fehlen. Unter Einstellungen → Strom „Restlicher Verbrauch“ eintragen, dann stimmen die Kosten besser.') : '');
     } catch (e) { console.warn(e); }
   },
   update(s) {
     const pw = s.power, ups = pw.ups, price = s.price_kwh || 0.3;
-    const total = ups?.watts ?? pw.est_total_w;
+    const total = pw.total_w ?? pw.est_total_w;
     const k = [];
-    k.push(`<div class="kpi"><div class="lbl">Gesamtverbrauch</div><div class="val">${total != null ? n0(total) + '<small> W</small>' : '–'}</div><div class="sub">${ups?.watts != null ? 'gemessen von der USV' : total != null ? `geschätzt: CPU + ${n0(pw.extra_w)} W Rest` : 'nur mit USV messbar oder Rest unter Einstellungen → Strom eintragen'}</div></div>`);
+    k.push(`<div class="kpi"><div class="lbl">Gesamtverbrauch</div><div class="val">${total != null ? n0(total) + '<small> W</small>' : '–'}</div><div class="sub">${pw.total_w != null ? (pw.total_src === 'plug' ? `gemessen von der Steckdose (${esc(pw.plug?.kind || '')})` : 'gemessen von der USV') : total != null ? `geschätzt: CPU + ${n0(pw.extra_w)} W Rest` : 'nur mit USV messbar oder Rest unter Einstellungen → Strom eintragen'}</div></div>`);
     if (total != null) {
       k.push(`<div class="kpi"><div class="lbl">Kosten / Tag</div><div class="val">${n1((total * 24) / 1000 * price, 2)}<small> ${CUR()}</small></div><div class="sub">${n1((total * 24) / 1000, 2)} kWh · ${money(price, 3)}/kWh</div></div>`);
       k.push(`<div class="kpi"><div class="lbl">Kosten / Jahr</div><div class="val">${n0((total * 24 * 365) / 1000 * price)}<small> ${CUR()}</small></div><div class="sub">bei gleichbleibender Last</div></div>`);
     }
     k.push(`<div class="kpi"><div class="lbl">CPU-Paket</div><div class="val">${pw.cpu_package != null ? n1(pw.cpu_package) + '<small> W</small>' : '–'}</div><div class="sub">${pw.cpu_package != null ? 'Grundlast ' + n1(pw.baseline) + ' W' : pw.rapl_available ? 'RAPL nicht lesbar' : 'RAPL nicht verfügbar'}</div></div>`);
+    if (pw.plug) k.push(`<div class="kpi ${pw.plug.ok === false ? 'warn' : ''}"><div class="lbl">Messsteckdose</div><div class="val">${pw.plug.ok ? n0(pw.plug.watts) + '<small> W</small>' : '–'}</div><div class="sub">${pw.plug.ok ? `${esc(pw.plug.kind)}${pw.plug.kwh != null ? ` · Zähler ${n1(pw.plug.kwh, 1)} kWh` : ''}${ups ? ' · USV hat Vorrang' : ''}` : esc(pw.plug.error || 'nicht erreichbar')}</div></div>`);
     if (ups) k.push(`<div class="kpi ${ups.status && !/ONLINE|OL/.test(ups.status) ? 'crit' : ''}"><div class="lbl">USV ${esc(ups.model || '')}</div><div class="val">${n0(ups.battery_pct)}<small> %</small></div><div class="sub">${esc(ups.status || '')} · ${n0(ups.runtime_min)} min Laufzeit · Last ${n0(ups.load_pct)} %</div></div>`);
     setSlot('pkpi', k.join(''));
     const b = S.buf;
@@ -1409,8 +1507,8 @@ PAGES.power = {
 
 const PERIOD_TXT = { day: 'Tag', week: 'Woche', month: 'Monat', year: 'Jahr' };
 const SM = {
-  cost: { l: 'Kosten', v: (b) => b.cost, f: (v) => money(v, v < 1 ? 2 : v < 100 ? 2 : 0), ax: (v) => n1(v, v < 10 ? 1 : 0) },
-  kwh: { l: 'Energie', v: (b) => b.kwh, f: (v) => `${n1(v, v < 10 ? 2 : 1)} kWh`, ax: (v) => n1(v, v < 10 ? 1 : 0) + ' kWh' },
+  cost: { l: 'Kosten', v: (b) => b.cost, f: (v) => money(v, v < 1 ? 2 : v < 100 ? 2 : 0), ax: (v) => n1(v, v && v < 2 ? 2 : v < 10 ? 1 : 0) },
+  kwh: { l: 'Energie', v: (b) => b.kwh, f: (v) => `${n1(v, v < 10 ? 2 : 1)} kWh`, ax: (v) => n1(v, v && v < 2 ? 2 : v < 10 ? 1 : 0) + ' kWh' },
   cpu: { l: 'CPU', v: (b) => b.cpu, f: (v) => `${n1(v)} %`, ax: (v) => n0(v) + ' %' },
   temp: { l: 'Temperatur', v: (b) => b.temp_max, f: (v) => `${n0(v)} °C`, ax: (v) => n0(v) + ' °C' },
   net: { l: 'Daten', v: (b) => (b.rx == null ? null : (b.rx + b.tx) / 1e9), f: (v) => fmtD(v * 1e9), ax: (v) => n0(v) + ' GB' },
@@ -1458,7 +1556,7 @@ PAGES.stats = {
     const down = t.up != null ? (1 - t.up / 100) * t.hours * 60 : null;
     k.push(`<div class="kpi"><div class="lbl">Internet</div><div class="val">${t.up != null ? n1(t.up, t.up >= 99.95 ? 2 : 1) + '<small> % online</small>' : '–'}</div><div class="sub">${down != null ? (down >= 1 ? `≈ ${fmtDur(down * 60)} Ausfall` : 'keine Ausfälle') : ''}${t.ms != null ? ` · Ø ${n0(t.ms)} ms` : ''}</div></div>`);
     setSlot('skpi', k.join(''));
-    const src = r.source === 'ups' ? 'Strom gemessen von der USV.' : r.source === 'pkg' ? (r.extra_w ? `Strom: Prozessor gemessen + ${n0(r.extra_w)} W restlicher Verbrauch.` : 'Strom: nur der Prozessor – für realistische Kosten unter Einstellungen → Strom den restlichen Verbrauch eintragen.') : 'Für diesen Zeitraum gibt es keine Strom-Messung.';
+    const src = r.source === 'ups' ? (r.meter === 'plug' ? 'Strom gemessen von der Messsteckdose.' : 'Strom gemessen von der USV.') : r.source === 'pkg' ? (r.extra_w ? `Strom: Prozessor gemessen + ${n0(r.extra_w)} W restlicher Verbrauch.` : 'Strom: nur der Prozessor – für realistische Kosten unter Einstellungen → Strom den restlichen Verbrauch eintragen.') : 'Für diesen Zeitraum gibt es keine Strom-Messung.';
     const cov = t.cov != null && t.span_h > 0 ? `Messwerte für ${n0(t.cov * 100)} % der Zeit.` : 'Noch keine Messwerte in diesem Zeitraum.';
     const since = r.first_ts && r.first_ts > r.start ? ` Aufzeichnung seit ${new Date(r.first_ts * 1000).toLocaleDateString('de-DE')}.` : '';
     setSlot('ssrc', `${cov}${since} ${src}`);
@@ -1485,7 +1583,7 @@ PAGES.stats = {
       const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
       const pin = nowI >= 0 ? nowI : cols.map((c) => c.v != null).lastIndexOf(true);
       const key = `${r.period}:${r.date}`;
-      if (box._n === n && box._pk !== key) { box._pinned = box._shown = pin; }
+      if (box._n === n && box._pk !== key) { box._pinned = null; box._shown = pin; box.classList.add('hb-idle'); }
       box._pk = key;
       hbars(box, cols, { max: niceMax(Math.max(...vals) * 1.08 || 1), avg, avgLabel: `Ø ${M.f(avg)}`, fmtAxis: M.ax, pin });
     }
@@ -1532,18 +1630,18 @@ PAGES.history = {
   title: 'Verlauf & Protokoll',
   sub: 'Wie es war – und was passiert ist.',
   mount: () => `<div class="panel mb"><div class="panel-h">Verlauf <span class="right">${seg('range', [[3600, '1 h'], [6 * 3600, '6 h'], [86400, '24 h'], [3 * 86400, '3 Tage'], [7 * 86400, '7 Tage']], S.histRange)}</span></div>
-    <div class="grid g2">
-      <div><canvas class="chart" id="ch-h-cpu"></canvas>${legend([['CPU %', COL.cpu], ['IO-Wait %', COL.io], ['RAM %', COL.mem]])}</div>
-      <div><canvas class="chart" id="ch-h-temp"></canvas><div data-slot="htl"></div></div>
-      <div><canvas class="chart" id="ch-h-pw"></canvas>${legend([['CPU-Paket W', COL.pkg], ['Gesamt (USV) W', COL.ups]])}</div>
-      <div><canvas class="chart" id="ch-h-net"></canvas>${legend([['Empfangen', COL.rx], ['Gesendet', COL.tx]])}</div>
-      <div><canvas class="chart" id="ch-h-inet"></canvas>${legend([['Internet-Latenz ms', COL.lat]])}</div>
-      <div><canvas class="chart" id="ch-h-grp"></canvas><div data-slot="hgl"></div></div>
+    <div class="grid g2 hcharts">
+      <figure class="hchart"><figcaption><b>Auslastung</b>${legend([['CPU', COL.cpu], ['IO-Wait', COL.io], ['RAM', COL.mem]])}</figcaption><canvas class="chart" id="ch-h-cpu"></canvas></figure>
+      <figure class="hchart"><figcaption><b>CPU-Temperatur</b>${legend([['Durchschnitt', COL.temp], ['Spitze', COL.temp2]])}</figcaption><canvas class="chart" id="ch-h-temp"></canvas></figure>
+      <figure class="hchart"><figcaption><b>Stromverbrauch</b>${legend([['Prozessor', COL.pkg], ['Gesamt (gemessen)', COL.ups]])}</figcaption><canvas class="chart" id="ch-h-pw"></canvas></figure>
+      <figure class="hchart"><figcaption><b>Netzwerk (NAS)</b>${legend([['Empfangen', COL.rx], ['Gesendet', COL.tx]])}</figcaption><canvas class="chart" id="ch-h-net"></canvas></figure>
+      <figure class="hchart"><figcaption><b>Internet-Latenz</b>${legend([['Ping in ms', COL.lat]])}</figcaption><canvas class="chart" id="ch-h-inet"></canvas></figure>
+      <figure class="hchart"><figcaption><b>CPU je Verbraucher</b><span data-slot="hgl"></span></figcaption><canvas class="chart" id="ch-h-grp"></canvas></figure>
     </div></div>
-    <div class="grid g2"><div class="panel"><h2>Top-Verbraucher im Zeitraum</h2><div data-slot="top"></div></div>
+    <div class="grid g2 hlists"><div class="panel"><div class="panel-h">Top-Verbraucher im Zeitraum<span class="right muted small" data-slot="topn"></span></div><div class="scrollbox" data-slot="top"></div></div>
     <div class="panel"><div class="panel-h">Ereignisse & Eingriffe <span class="right"><select id="ev-cat">
       ${[['', 'Alle'], ['alert', 'Alarme'], ['audit', 'Eingriffe & Logins'], ['container', 'Container'], ['internet', 'Internet'], ['security', 'Sicherheit'], ['system', 'System']].map(([v, l]) => `<option value="${v}" ${S.evCat === v ? 'selected' : ''}>${l}</option>`).join('')}
-    </select></span></div><div data-slot="events"></div></div></div>`,
+    </select></span></div><div class="scrollbox" data-slot="events"></div></div></div>`,
   init() {
     $('#ev-cat').addEventListener('change', (e) => { S.evCat = e.target.value; PAGES.history.load(); });
     this.load();
@@ -1563,7 +1661,6 @@ PAGES.history = {
       chart('ch-h-cpu', o(n0, 100))?.set([{ label: 'CPU %', color: COL.cpu, data: sr('cpu'), fill: true }, { label: 'IO-Wait %', color: COL.io, data: sr('iowait') }, { label: 'RAM %', color: COL.mem, data: sr('mem') }]);
       const temps = [{ label: 'CPU °C', color: COL.temp, data: sr('cpu_temp') }, { label: 'CPU max °C', color: COL.temp2, data: sr('cpu_temp', 2) }];
       chart('ch-h-temp', o((v) => n0(v) + ' °C'))?.set(temps);
-      setSlot('htl', legend([['CPU-Temp Ø', COL.temp], ['CPU-Temp max', COL.temp2]]));
       chart('ch-h-pw', o((v) => n0(v) + ' W'))?.set([{ label: 'CPU-Paket', color: COL.pkg, data: sr('pkg_w'), fill: true }, { label: 'Gesamt', color: COL.ups, data: sr('ups_w') }]);
       chart('ch-h-net', o((v) => fmtBits(v).replace('/s', '')))?.set([{ label: '↓', color: COL.rx, data: sr('net_rx'), fill: true }, { label: '↑', color: COL.tx, data: sr('net_tx') }]);
       chart('ch-h-inet', o((v) => n0(v) + ' ms'))?.set([{ label: 'Latenz', color: COL.lat, data: sr('inet_ms') }]);
@@ -1571,13 +1668,16 @@ PAGES.history = {
       const top5 = items.filter((x) => x.cpu_avg > 0).sort((a, b) => b.cpu_avg - a.cpu_avg).slice(0, 5);
       if (top5.length) {
         const gh = await api(`/api/history?keys=${top5.map((x) => encodeURIComponent('g_cpu:' + x.name)).join(',')}&range=${r}`);
-        chart('ch-h-grp', o((v) => n1(v) + ' %'))?.set(top5.map((x, i) => ({ label: x.name, color: PAL[i], data: (gh.series['g_cpu:' + x.name] || []).map((p) => [p[0], p[1]]) })));
-        setSlot('hgl', legend(top5.map((x, i) => [x.name + ' (CPU %)', PAL[i]])));
-      } else { chart('ch-h-grp', o(n1))?.set([]); setSlot('hgl', legend([['CPU je Verbraucher', 'var(--c2)']])); }
+        const grid = (h.series.cpu || []).map((p) => p[0]);
+        const dense = (ser) => { const m = new Map(ser.map((p) => [p[0], p[1]])); return grid.map((t) => [t, m.get(t) ?? 0]); };
+        chart('ch-h-grp', o((v) => n1(v) + ' %'))?.set(top5.map((x, i) => ({ label: x.name, color: PAL[i], data: dense(gh.series['g_cpu:' + x.name] || []) })));
+        setSlot('hgl', legend(top5.map((x, i) => [x.name, PAL[i]])));
+      } else { chart('ch-h-grp', o(n1))?.set([]); setSlot('hgl', ''); }
+      setSlot('topn', items.length ? `${items.length} Verbraucher` : '');
       setSlot('top', items.length ? `<table><thead><tr><th>Verbraucher</th><th class="r">CPU Ø</th><th class="r">CPU max</th><th class="r">Energie*</th><th class="r">Kosten*</th></tr></thead><tbody>
         ${items.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td class="r">${n1(x.cpu_avg, 2)} %</td><td class="r">${n1(x.cpu_max)} %</td><td class="r">${x.wh ? n1(x.wh) + ' Wh' : '–'}</td><td class="r">${x.wh ? n1((x.wh / 1000) * top.price_kwh, 2) + ' ' + (top.currency || CUR()) : '–'}</td></tr>`).join('')}</tbody></table>
         <div class="muted small" style="margin-top:6px">* geschätzter Mehrverbrauch des CPU-Pakets durch diesen Verbraucher.</div>` : '<div class="empty">Noch keine Verlaufsdaten – kommt nach ein paar Minuten.</div>');
-      setSlot('events', ev.length ? `<table><tbody>${ev.map((e) => `<tr><td class="small muted" style="white-space:nowrap">${fmtTime(e.ts)}</td><td>${sevHtml(SEV_IC[e.level] ? e.level : 'info', true)}</td><td>${tag(e.category)}</td><td>${esc(e.message)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Keine Ereignisse</div>');
+      setSlot('events', ev.length ? `<table class="evtbl"><tbody>${ev.map((e) => `<tr><td class="small muted" style="white-space:nowrap">${fmtTime(e.ts)}</td><td>${sevHtml(SEV_IC[e.level] ? e.level : 'info', true)}</td><td>${tag(e.category)}</td><td>${esc(e.message)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Keine Ereignisse</div>');
     } catch (e) { toast(e.message, true); }
   },
   update() {},
@@ -1593,6 +1693,21 @@ async function doAction(d) {
     else if (act === 'unifi-setup') { S.scrollUnifi = true; if (location.hash === '#settings') SETTINGS.renderAll(); else location.hash = 'settings'; }
     else if (act === 'logout') { await api('/api/logout', { method: 'POST' }).catch(() => {}); showLogin(); }
     return;
+  }
+  if (kind === 'bk') {
+    if (act === 'help') return BACKUP.help();
+    if (act === 'copy') { const t = $('#bk-url')?.textContent || ''; try { await navigator.clipboard.writeText(t); toast('Adresse kopiert'); } catch { toast('Kopieren nicht möglich – bitte markieren und kopieren', true); } return; }
+    if (act === 'del') { if (!confirm(`Überwachung für „${d.job}“ entfernen? Meldet sich das Backup wieder, erscheint es neu.`)) return; await api(`/api/backups/${encodeURIComponent(d.job)}`, { method: 'DELETE' }); toast('Entfernt'); return; }
+  }
+  if (kind === 'upd' && act === 'check') {
+    toast('Prüfe Container-Updates… (dauert ein paar Sekunden)');
+    try { const r = await api('/api/updates/check', { method: 'POST' }); const n = Object.values(r.items || {}).filter((x) => x.status === 'update').length; toast(n ? `${n} Update${n > 1 ? 's' : ''} verfügbar` : 'Alle Container sind aktuell'); }
+    catch (e) { toast(e.message, true); }
+    return;
+  }
+  if (kind === 'rp') {
+    if (act === 'preview') { try { const r = await api('/api/report/preview'); setSlot('rp-prev', `<pre class="rprev">${esc(r.text)}</pre>`); } catch (e) { toast(e.message, true); } return; }
+    if (act === 'send') { try { await api('/api/report/send', { method: 'POST' }); toast('Wochenbericht gesendet'); } catch (e) { toast(e.message, true); } return; }
   }
   if (kind === 'st') {
     const r = PAGES.stats.d;

@@ -642,3 +642,32 @@ tr.stale td { opacity: .62; }
 .rxlab { position: relative; height: 16px; }
 .rxlab span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
 .rxlab span:first-child { transform: none; } .rxlab span:last-child { transform: none; }
+
+/* Säulen: Infofenster und Linse erst beim Zeigen */
+.hb-idle .hb-tip, .hb-idle .hb-lens { opacity: 0; }
+.hb-tip, .hb-lens { transition: transform .55s var(--expo), opacity .2s ease; }
+
+/* Verlauf: jedes Diagramm mit Titel und Legende darüber; lange Listen scrollen im Kasten */
+.hchart { margin: 0; min-width: 0; }
+.hchart figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; margin-bottom: 6px; }
+.hchart figcaption b { font-size: 13.5px; }
+.hchart figcaption .legend { margin-top: 0; }
+.hcharts { row-gap: 26px; }
+.scrollbox { max-height: 460px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; margin-right: -8px; padding-right: 8px; }
+.scrollbox thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.hlists { align-items: start; }
+
+/* Speicher-Prognose, Weckprotokoll, Backup-Anleitung, Wochenbericht */
+.capgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.capcard { border-radius: 16px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); padding: 14px 16px; display: grid; gap: 6px; }
+.capcard .l { font-size: 12px; color: var(--faint); font-weight: 600; }
+.capcard .v { font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
+.capcard.warn .v { color: var(--warn); } .capcard.crit .v { color: var(--down); }
+.wakes { display: grid; gap: 3px; font-size: 13px; }
+.bkhelp { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; }
+.bkhelp p { margin: 0 0 8px; }
+.copyrow { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.copyrow code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 6px 8px; border-radius: 8px; background: var(--well); font-size: 12px; }
+.bkhelp .steps code { overflow-wrap: anywhere; }
+.rprev { white-space: pre-wrap; font: 12.5px/1.55 var(--mono); background: var(--well); border-radius: 12px; padding: 12px 14px; margin: 12px 0 0; }
+a.tag { text-decoration: none; }
