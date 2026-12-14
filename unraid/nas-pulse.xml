@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>NAS-Pulse</Name>
+  <Repository>ghcr.io/blauersamtt/nas-pulse:latest</Repository>
+  <Registry>https://github.com/blauersamtt/nas-pulse/pkgs/container/nas-pulse</Registry>
+  <Network>host</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/blauersamtt/nas-pulse/issues</Support>
+  <Project>https://github.com/blauersamtt/nas-pulse</Project>
+  <Overview>NAS Pulse (made with love by zerokool, AGPL-3.0) – Monitoring für Unraid: CPU (P-/E-Kerne), RAM, Strom, Temperaturen, Netzwerk, Internet, Platten/Parität, Docker, VMs und Sicherheit. Zeigt, WER gerade Leistung zieht, WARUM, und – wo möglich – wie lange noch. Container und Prozesse lassen sich stoppen, pausieren oder drosseln. Die Werte hier sind nur Startwerte: Strompreis, Benachrichtigungen, Warnschwellen, Passwort usw. lassen sich später bequem in NAS Pulse unter Einstellungen ändern.</Overview>
+  <Category>Tools: Status:Stable</Category>
+  <WebUI>http://[IP]:[PORT:8765]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/blauersamtt/nas-pulse/main/unraid/nas-pulse.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/blauersamtt/nas-pulse/main/app/static/icon.png</Icon>
+  <ExtraParams>--pid=host --cap-add=SYS_PTRACE --restart=unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="Passwort" Target="NP_PASSWORD" Default="" Mode="" Description="Login-Passwort für die Weboberfläche. Leer lassen = zufälliges Passwort in /config/initial_password.txt" Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Port" Target="NP_PORT" Default="8765" Mode="" Description="Port der Weboberfläche (Host-Netzwerk)" Type="Variable" Display="always" Required="true" Mask="false">8765</Config>
+  <Config Name="Gemeinde (Schweiz)" Target="NP_GEMEINDE" Default="" Mode="" Description="Gemeinde oder PLZ, z. B. 8001 oder Zürich: Strompreis kommt dann automatisch von der ElCom (inkl. MWST, Wechsel zum Jahresanfang). Geht auch bequemer in der Oberfläche unter Strom &amp; Sensoren." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Strompreis pro kWh (fest)" Target="NP_PRICE_KWH" Default="0.30" Mode="" Description="Gilt nur ohne Gemeinde. In CHF bzw. EUR, mit Punkt: 0.27" Type="Variable" Display="always" Required="false" Mask="false">0.30</Config>
+  <Config Name="Verbrauchsprofil" Target="NP_TARIFF_CATEGORY" Default="H4" Mode="" Description="ElCom-Profil H1–H8 (H4 = 4500 kWh, 5-Zimmer-Wohnung, Referenz)" Type="Variable" Display="advanced" Required="false" Mask="false">H4</Config>
+  <Config Name="MWST %" Target="NP_VAT" Default="8.1" Mode="" Description="Wird auf den ElCom-Tarif aufgeschlagen (ElCom-Preise sind ohne MWST)" Type="Variable" Display="advanced" Required="false" Mask="false">8.1</Config>
+  <Config Name="Währung" Target="NP_CURRENCY" Default="" Mode="" Description="Leer = CHF mit Gemeinde, sonst €. Oder z. B. CHF / EUR fest setzen" Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Benachrichtigungen" Target="NP_NOTIFY_URL" Default="" Mode="" Description="ntfy (https://ntfy.sh/thema), Gotify (https://host/message?token=...) oder Discord-Webhook-URL" Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Eingriffe erlauben" Target="NP_ALLOW_ACTIONS" Default="1|0" Mode="" Description="1 = Container/Prozesse stoppen, pausieren, drosseln erlaubt. 0 = nur anzeigen" Type="Variable" Display="always" Required="false" Mask="false">1</Config>
+  <Config Name="Zeitzone" Target="TZ" Default="Europe/Berlin" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">Europe/Berlin</Config>
+  <Config Name="Alarm CPU-Temperatur °C" Target="NP_ALERT_CPU_TEMP" Default="90" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">90</Config>
+  <Config Name="Alarm Plattentemperatur °C" Target="NP_ALERT_DISK_TEMP" Default="55" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">55</Config>
+  <Config Name="USV über NUT" Target="NP_NUT" Default="" Mode="" Description="z. B. 127.0.0.1:3493 – nur nötig, wenn NUT statt apcupsd läuft" Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Verlauf (Tage)" Target="NP_HISTORY_DAYS" Default="7" Mode="" Description="Wie lange der Verlauf gespeichert wird" Type="Variable" Display="advanced" Required="false" Mask="false">7</Config>
+  <Config Name="Daten" Target="/config" Default="/mnt/user/appdata/nas-pulse" Mode="rw" Description="Verlauf, Schlüssel, Einstellungen" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/nas-pulse</Config>
+  <Config Name="Docker-Socket" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="rw" Description="Container-Statistiken und -Steuerung (Vorsicht: entspricht Root-Zugriff)" Type="Path" Display="advanced" Required="true" Mask="false">/var/run/docker.sock</Config>
+  <Config Name="sys" Target="/host/sys" Default="/sys" Mode="ro" Description="Sensoren, Leistungsaufnahme (RAPL), CPU-Topologie" Type="Path" Display="advanced" Required="true" Mask="false">/sys</Config>
+  <Config Name="Unraid-Status" Target="/host/emhttp" Default="/var/local/emhttp" Mode="ro" Description="Array, Platten, Parität" Type="Path" Display="advanced" Required="true" Mask="false">/var/local/emhttp</Config>
+  <Config Name="Unraid-Konfiguration" Target="/host/boot-config" Default="/boot/config" Mode="ro" Description="Sicherheitsprüfung (SSL, Telnet, SSH, Freigaben)" Type="Path" Display="advanced" Required="true" Mask="false">/boot/config</Config>
+  <Config Name="Logs" Target="/host/log" Default="/var/log" Mode="ro" Description="Fehlgeschlagene Logins erkennen" Type="Path" Display="advanced" Required="true" Mask="false">/var/log</Config>
+</Container>

@@ -1,0 +1,831 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 zerokool
+"""NAS Pulse – Monitoring für Unraid. Startet Sammel-Schleifen, liefert API + WebSocket + Weboberfläche."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import hmac
+import ipaddress
+import logging
+import os
+import platform
+import socket
+import time
+from collections import deque
+from pathlib import Path
+
+import psutil
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from . import security
+from .collectors import (CpuCollector, DiskIoCollector, InternetMonitor, NetCollector, PowerCollector, collect_connections,
+                         collect_gpus, collect_memory, collect_sensors, collect_unraid, collect_ups)
+from .config import FIELD, S
+from .dockerapi import DockerMonitor
+from .procs import ProcCollector
+from .store import Alerts, Store, notify
+from .tariff import Tariff
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("naspulse")
+STATIC = Path(__file__).parent / "static"
+VERSION = "1.0.0"
+
+PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
+             "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
+
+
+def _fmt_dur(s: float | None) -> str:
+    if s is None:
+        return ""
+    s = int(s)
+    if s < 90:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min"
+    if s < 86400:
+        return f"{s // 3600} h {s % 3600 // 60:02d} min"
+    return f"{s // 86400} T {s % 86400 // 3600} h"
+
+
+class Engine:
+    def __init__(self) -> None:
+        self.store = Store(S.data_dir / "naspulse.db")
+        self.alerts = Alerts(self.store)
+        self.inet = InternetMonitor()
+        self.inet.on_event = self.event
+        if S.demo:
+            from .demo import Demo
+            self.demo = Demo()
+            self.demo.backfill(self.store)
+        else:
+            self.demo = None
+            self.cpu = CpuCollector()
+            self.power = PowerCollector()
+            self.net = NetCollector()
+            self.diskio = DiskIoCollector()
+            self.procs = ProcCollector()
+            self.docker = DockerMonitor(S.docker_sock)
+            self.docker.on_event = self.event
+        self.snap: dict = {}
+        self.slow: dict = {"ups": None, "gpus": {"gpus": []}, "unraid": None, "connections": {}}
+        self.security: dict = {"score": None, "findings": [], "checked_ts": None}
+        self.containers: list[dict] = []
+        self.all_procs: list[dict] = []
+        self.clients: set[WebSocket] = set()
+        self.pkg_hist: deque = deque(maxlen=900)
+        self._last_hist = 0.0
+        self._need_top = False
+        self.tasks: list[asyncio.Task] = []
+        self.tariff = Tariff()
+
+    # ------------------------------------------------------------------ Ereignisse
+    def event(self, level: str, category: str, message: str) -> None:
+        ev = self.store.add_event(level, category, message)
+        log.info("[%s/%s] %s", level, category, message)
+        if level in ("warn", "crit") and category != "alert":
+            with contextlib.suppress(RuntimeError):
+                asyncio.get_running_loop().create_task(notify(f"NAS Pulse: {message}", message, level))
+        return ev
+
+    # ------------------------------------------------------------------ Schleifen
+    async def start(self) -> None:
+        self.tasks = [asyncio.create_task(self._guard(f)) for f in (self.fast_loop, self.docker_loop, self.slow_loop, self.inet_loop, self.security_loop, self.tariff.loop)]
+
+    async def _guard(self, fn) -> None:
+        while True:
+            try:
+                await fn()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Schleife %s abgestürzt – Neustart in 5 s", fn.__name__)
+                await asyncio.sleep(5)
+
+    def _collect_fast(self) -> dict:
+        if self.demo:
+            return self.demo.fast()
+        sens = collect_sensors()
+        return {"sensors": sens, "cpu": self.cpu.collect(sens["core_temps"]), "mem": collect_memory(),
+                "power": self.power.collect(), "ifaces": self.net.collect(), "diskio": self.diskio.collect(),
+                "procs": self.procs.collect()}
+
+    async def fast_loop(self) -> None:
+        while True:
+            t0 = time.monotonic()
+            raw = await asyncio.to_thread(self._collect_fast)
+            self.snap = self.assemble(raw)
+            self.snap["alerts"] = self.alerts.evaluate(self.snap)
+            if time.time() - self._last_hist >= S.history_every:
+                self._last_hist = time.time()
+                await asyncio.to_thread(self.store.write_metrics, self.history_values(self.snap))
+            await self.broadcast()
+            await asyncio.sleep(max(0.2, S.interval - (time.monotonic() - t0)))
+
+    async def docker_loop(self) -> None:
+        n = 0
+        while True:
+            if self.demo:
+                self.containers = self.demo.containers()
+            elif self.docker.available:
+                self.containers = await self.docker.refresh()
+                self.procs.container_names = {c["id"]: c["name"] for c in self.containers}
+                if self._need_top and n % 6 == 0:
+                    self.procs.pid_container = await self.docker.top_map()
+            n += 1
+            await asyncio.sleep(5)
+
+    def _collect_slow(self) -> dict:
+        if self.demo:
+            return self.demo.slow()
+        pid_names = dict(self.procs.pid_names)
+        return {"ups": collect_ups(), "gpus": collect_gpus(), "unraid": collect_unraid(),
+                "connections": collect_connections(pid_names)}
+
+    async def slow_loop(self) -> None:
+        while True:
+            self.slow = await asyncio.to_thread(self._collect_slow)
+            await asyncio.sleep(10)
+
+    async def inet_loop(self) -> None:
+        while True:
+            if self.demo:
+                self.inet.state.update(self.demo.internet())
+            else:
+                await self.inet.check()
+            await asyncio.sleep(30)
+
+    async def security_loop(self) -> None:
+        await asyncio.sleep(8)
+        while True:
+            await self.run_security()
+            await asyncio.sleep(300)
+
+    async def run_security(self) -> dict:
+        if self.demo:
+            self.security = self.demo.security()
+        else:
+            prev = {f["id"] for f in self.security.get("findings", []) if f["severity"] == "crit"}
+            self.security = await asyncio.to_thread(security.run_all, self.snap, self.containers, self.all_procs)
+            for f in self.security["findings"]:
+                if f["severity"] == "crit" and f["id"] not in prev:
+                    self.event("crit", "security", f["title"])
+        return self.security
+
+    # ------------------------------------------------------------------ Zusammenbau
+    def assemble(self, raw: dict) -> dict:
+        cpu, mem, sens, power = raw["cpu"], raw["mem"], raw["sensors"], dict(raw["power"])
+        pr = raw["procs"]
+        self.all_procs = pr["procs"]
+        groups = pr["groups"]
+        cmap = {c["id"]: c for c in self.containers}
+
+        # Container-Daten aus Docker in die Gruppen übernehmen
+        seen = set()
+        for g in groups:
+            if g["kind"] == "container":
+                c = cmap.get(g["id"])
+                seen.add(g["id"])
+                if c:
+                    g["name"] = c["name"]
+                    g["icon"] = c["icon"]
+                    g["container"] = {k: c[k] for k in ("id", "state", "health", "nano_cpus", "mem_limit_cfg", "mem", "webui", "self", "image")}
+                    if c["mem"]:
+                        g["mem"] = c["mem"]
+                    g["net_rx_bps"], g["net_tx_bps"] = c["net_rx_bps"], c["net_tx_bps"]
+                    for e in g["explanations"]:
+                        e["title"] = e["title"].replace(g["id"][:12], c["name"])
+        running = [c for c in self.containers if c["state"] == "running"]
+        missing = [c for c in running if c["id"] not in seen and c["cpu"] > 0]
+        for c in missing:  # Prozess-Zuordnung fehlgeschlagen -> Docker-Statistik nutzen
+            groups.append({"key": f"container:{c['id']}", "kind": "container", "id": c["id"], "name": c["name"], "icon": c["icon"],
+                           "cpu": c["cpu"], "cpu_cores": round(c["cpu"] * (cpu["threads"]) / 100, 2), "mem": c["mem"],
+                           "read_bps": c["blk_r_bps"], "write_bps": c["blk_w_bps"], "net_rx_bps": c["net_rx_bps"],
+                           "net_tx_bps": c["net_tx_bps"], "nprocs": 0, "procs": [], "explanations": [], "gpu": False,
+                           "container": {k: c[k] for k in ("id", "state", "health", "nano_cpus", "mem_limit_cfg", "mem", "webui", "self", "image")}})
+        if not self.demo:
+            self._need_top = bool(running) and not seen
+
+        # Strom je Verbraucher schätzen: dynamischer Anteil des CPU-Paket-Verbrauchs nach CPU-Anteil
+        pkg = power.get("cpu_package")
+        if pkg:
+            self.pkg_hist.append((cpu["total"], pkg))
+            baseline = self._idle_power(pkg)
+            power["baseline"] = round(baseline, 1)
+            dyn = max(0.0, pkg - baseline)
+            total = sum(g["cpu"] for g in groups) or 1
+            for g in groups:
+                g["power_w"] = round(dyn * g["cpu"] / total, 1)
+        ups = self.slow.get("ups")
+        power["ups"] = ups
+        power["total_w"] = ups["watts"] if ups and ups.get("watts") else None
+        gpus = (self.slow.get("gpus") or {}).get("gpus", [])
+        gpu_pids = {p["pid"] for gpu in gpus for p in gpu.get("procs", [])}
+        if gpu_pids:
+            for g in groups:
+                if any(p["pid"] in gpu_pids for p in g["procs"]):
+                    g["gpu"] = True
+
+        groups.sort(key=lambda g: -(g["cpu"] + (g["read_bps"] + g["write_bps"]) / 4e7))
+        ifaces = raw["ifaces"]
+        unraid = self.slow.get("unraid")
+        diskio = raw["diskio"]
+        if unraid:
+            dev2name = {d["device"]: d["name"] for d in unraid["devices"] if d.get("device")}
+            for d in diskio:
+                d["label"] = dev2name.get(d["name"])
+        snap = {
+            "ts": time.time(), "version": VERSION, "demo": bool(self.demo),
+            "host": self.host_info(unraid, cpu),
+            "cpu": cpu, "mem": mem, "sensors": sens, "power": power, "gpus": gpus,
+            "net": {"ifaces": ifaces, "connections": self.slow.get("connections") or {},
+                    "rx_bps": sum(i["rx_bps"] for i in ifaces if not i["virtual"]),
+                    "tx_bps": sum(i["tx_bps"] for i in ifaces if not i["virtual"])},
+            "internet": self.inet.state,
+            "disks": {"io": diskio, "unraid": unraid},
+            "containers": self.containers,
+            "docker_error": None if self.demo else self.docker.error,
+            "nprocs": pr["nprocs"],
+            "procs": sorted(self.all_procs, key=lambda p: -(p["cpu"] + (p["read_bps"] + p["write_bps"]) / 5e6))[:80],
+            "security": {k: v for k, v in self.security.items() if k != "logins"},
+            "actions_enabled": S.allow_actions, "price_kwh": self.tariff.price(), "currency": self.tariff.currency,
+        }
+        snap["groups"] = [{**g, "procs": g["procs"][:6]} for g in groups[:60]]
+        snap["insights"] = self.insights(snap, groups)
+        return snap
+
+    def _idle_power(self, pkg: float) -> float:
+        """Grundlast der CPU schätzen: lineare Regression Leistung ~ Auslastung über die letzten 30 min.
+        Ohne genug Lastwechsel: beobachtetes Minimum, höchstens 25 % des aktuellen Werts."""
+        pts = list(self.pkg_hist)
+        if len(pts) >= 30:
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+            vx = sum((x - mx) ** 2 for x in xs)
+            if vx / len(xs) >= 25:  # Streuung der Auslastung >= 5 %-Punkte
+                slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / vx
+                if slope > 0:
+                    return max(0.0, min(pkg, my - slope * mx))
+        return min(min(p[1] for p in pts), max(5.0, pkg * 0.25))
+
+    def host_info(self, unraid: dict | None, cpu: dict) -> dict:
+        if self.demo:
+            return self.demo.host()
+        return {"name": (unraid or {}).get("name") or socket.gethostname(), "unraid": (unraid or {}).get("version"),
+                "kernel": platform.release(), "cpu_model": self.cpu.model, "boot_ts": psutil.boot_time(),
+                "rapl": self.power.readable and self.power.zones != []}
+
+    def insights(self, snap: dict, groups: list[dict]) -> list[dict]:
+        """'Was passiert gerade und warum?' – priorisierte Liste."""
+        out: list[dict] = []
+        cpu, sens, mem = snap["cpu"], snap["sensors"], snap["mem"]
+        top = [g for g in groups if g["cpu"] >= 1][:3]
+        top_txt = ", ".join(f"{g['name']} ({g['cpu']:.0f} %)" for g in top)
+        t, crit = sens.get("cpu_temp"), sens.get("cpu_crit") or 100
+        if t and t >= crit - 3:
+            out.append({"severity": "crit", "title": f"CPU am Temperaturlimit ({t:.0f} °C) – sie drosselt sich",
+                        "detail": f"Bei {crit:.0f} °C schützt sich die CPU, indem sie den Takt senkt. Hauptlast: {top_txt or '–'}.",
+                        "tip": "Kühler-Montage/Wärmeleitpaste prüfen, Power-Limits (PL1/PL2) im BIOS auf z. B. 125 W begrenzen oder die Hauptlast drosseln."})
+        elif cpu.get("throttling"):
+            out.append({"severity": "warn", "title": "CPU drosselt wegen Hitze",
+                        "detail": f"Thermal-Throttling erkannt. Hauptlast: {top_txt or '–'}.", "tip": "Kühlung prüfen."})
+        ur = (snap["disks"] or {}).get("unraid")
+        if ur and ur["parity"]["active"]:
+            p = ur["parity"]
+            out.append({"severity": "info", "title": f"{p['label']} läuft – {p['pct']:.1f} %" + (" (pausiert)" if p["paused"] else ""),
+                        "detail": "Alle Array-Platten werden komplett gelesen. Das erzeugt IO-Last und macht Zugriffe langsamer."
+                        + (f" Geschwindigkeit {p['speed_bps'] / 1e6:.0f} MB/s." if p.get("speed_bps") else "")
+                        + (f" Bisher {p['errors']} Fehler." if p.get("errors") else ""),
+                        "tip": "Pausieren/Abbrechen in Unraid unter Main → Array Operation.", "progress": p["pct"], "eta_s": p["eta_s"], "prio": 50})
+        if cpu.get("iowait", 0) >= 15:
+            io_top = sorted(groups, key=lambda g: -(g["read_bps"] + g["write_bps"]))[:2]
+            out.append({"severity": "warn", "title": f"System wartet auf Festplatten (IO-Wait {cpu['iowait']:.0f} %)",
+                        "detail": "Die CPU ist nicht wirklich ausgelastet, sondern wartet auf langsame Datenträger. Größte Leser/Schreiber: "
+                        + (", ".join(f"{g['name']} ({(g['read_bps'] + g['write_bps']) / 1e6:.0f} MB/s)" for g in io_top) or "–"),
+                        "tip": "Typisch bei Mover, Paritätsprüfung oder vielen gleichzeitigen Zugriffen auf Array-Platten."})
+        for g in groups[:15]:
+            for e in g["explanations"]:
+                if g["cpu"] < 2 and (g["read_bps"] + g["write_bps"]) < 3e6 and e.get("sev") != "crit" and not e.get("progress"):
+                    continue
+                det = e["detail"]
+                if e.get("gpu"):
+                    det += " Nutzt bereits die GPU (Hardware-Beschleunigung)."
+                if e.get("file"):
+                    det += f" Aktuelle Datei: {e['file']}."
+                out.append({"severity": e.get("sev", "info"), "title": e["title"], "detail": det, "tip": e.get("tip", ""),
+                            "group": g["key"], "group_name": g["name"], "group_kind": g["kind"], "cpu": g["cpu"], "cpu_cores": g["cpu_cores"],
+                            "power_w": g.get("power_w"), "progress": e.get("progress"), "eta_s": e.get("eta_s"),
+                            "pid": e.get("pid"), "ctime": e.get("ctime"), "proc": e.get("proc"), "container": g.get("container")})
+        if mem["available"] / max(1, mem["total"]) < 0.1:
+            mtop = sorted(groups, key=lambda g: -g["mem"])[:3]
+            out.append({"severity": "warn", "title": f"Arbeitsspeicher fast voll ({mem['percent']:.0f} %)",
+                        "detail": "Größte Verbraucher: " + ", ".join(f"{g['name']} ({g['mem'] / 2**30:.1f} GB)" for g in mtop),
+                        "tip": "Speicherlimits für Container setzen (Extra Parameters: --memory=4G)."})
+        elif mem.get("zfs_arc") and mem["zfs_arc"] > mem["total"] * 0.3:
+            out.append({"severity": "info", "title": f"ZFS-Cache belegt {mem['zfs_arc'] / 2**30:.1f} GB RAM",
+                        "detail": "Das ist gewollt: Der ARC-Cache beschleunigt Zugriffe und gibt Speicher frei, wenn Programme ihn brauchen.", "tip": ""})
+        for nic in snap["net"]["ifaces"]:
+            if not nic["virtual"] and (nic.get("util_pct") or 0) >= 80:
+                ntop = sorted(groups, key=lambda g: -(g.get("net_rx_bps", 0) + g.get("net_tx_bps", 0)))[:2]
+                smb = snap["net"]["connections"].get("smb_clients") or []
+                out.append({"severity": "warn", "title": f"Netzwerk {nic['name']} ausgelastet ({nic['util_pct']:.0f} %)",
+                            "detail": f"↓ {nic['rx_bps'] * 8 / 1e6:.0f} Mbit/s, ↑ {nic['tx_bps'] * 8 / 1e6:.0f} Mbit/s bei {nic['speed_mbps']} Mbit/s Leitung."
+                            + (" Container: " + ", ".join(g["name"] for g in ntop if g.get("net_rx_bps", 0) + g.get("net_tx_bps", 0) > 1e6) if ntop else "")
+                            + (" SMB-Clients: " + ", ".join(c["ip"] for c in smb) if smb else ""), "tip": ""})
+        inet = snap["internet"]
+        if inet.get("online") is False:
+            out.append({"severity": "crit", "title": "Kein Internet",
+                        "detail": "Router erreichbar – Problem liegt beim Anbieter/Modem." if (inet.get("gateway") or {}).get("ms") else "Auch der Router antwortet nicht – lokales Netzwerkproblem.",
+                        "tip": ""})
+        elif (inet.get("latency_ms") or 0) > 150 or (inet.get("loss_pct") or 0) > 5:
+            out.append({"severity": "warn", "title": f"Internet langsam ({inet.get('latency_ms')} ms, {inet.get('loss_pct')} % Verlust)",
+                        "detail": "Hohe Latenz oder Paketverlust. Häufige Ursache: Upload ausgelastet (Torrent, Backup, Plex-Fernzugriff).", "tip": ""})
+        crit_sec = [f for f in self.security.get("findings", []) if f["severity"] == "crit"]
+        for f in crit_sec[:2]:
+            out.append({"severity": "crit", "title": f["title"], "detail": f["detail"], "tip": f["fix"], "link": "security"})
+        if not out:
+            out.append({"severity": "ok", "title": "Alles ruhig", "detail": f"Keine auffällige Last. CPU {cpu['total']:.0f} %, RAM {mem['percent']:.0f} %.", "tip": ""})
+        order = {"crit": 0, "warn": 1, "info": 2, "ok": 3}
+        out.sort(key=lambda i: (order.get(i["severity"], 2), -(i.get("prio") or i.get("cpu") or 0)))
+        for i in out:
+            if i.get("eta_s"):
+                i["eta_text"] = "noch ca. " + _fmt_dur(i["eta_s"])
+        return out[:14]
+
+    def history_values(self, snap: dict) -> dict:
+        v = {"cpu": snap["cpu"]["total"], "mem": snap["mem"]["percent"], "iowait": snap["cpu"]["iowait"],
+             "cpu_temp": snap["sensors"].get("cpu_temp"), "pkg_w": snap["power"].get("cpu_package"),
+             "ups_w": snap["power"].get("total_w"), "net_rx": snap["net"]["rx_bps"], "net_tx": snap["net"]["tx_bps"],
+             "inet_ms": snap["internet"].get("latency_ms"), "inet_up": 1 if snap["internet"].get("online") else (0 if snap["internet"].get("online") is False else None)}
+        for g in snap["groups"]:
+            if g["cpu"] >= 0.3:
+                v[f"g_cpu:{g['name']}"] = g["cpu"]
+            if (g.get("power_w") or 0) >= 0.3:
+                v[f"g_w:{g['name']}"] = g["power_w"]
+        for d in ((snap["disks"].get("unraid") or {}).get("devices") or []):
+            if d["temp"] is not None:
+                v[f"disk_t:{d['name']}"] = d["temp"]
+        for gpu in snap["gpus"]:
+            if gpu.get("util") is not None:
+                v[f"gpu:{gpu['name']}"] = gpu["util"]
+        return v
+
+    async def broadcast(self) -> None:
+        if not self.clients:
+            return
+        dead = []
+        for ws in list(self.clients):
+            try:
+                await asyncio.wait_for(ws.send_json(self.snap), 5)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+
+# ====================================================================== Auth
+def _pw_tag() -> str:
+    return S.password_tag()
+
+
+def make_token(days: int = 30) -> str:
+    exp = int(time.time()) + days * 86400
+    sig = hmac.new(S.secret, f"{exp}.{_pw_tag()}".encode(), hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}"
+
+
+def valid_token(tok: str | None) -> bool:
+    if not tok or "." not in tok:
+        return False
+    exp, sig = tok.split(".", 1)
+    good = hmac.new(S.secret, f"{exp}.{_pw_tag()}".encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, good) and exp.isdigit() and int(exp) > time.time()
+
+
+_fails: dict[str, list[float]] = {}
+
+
+def require(request: Request, write: bool = False) -> None:
+    if not valid_token(request.cookies.get("np_session")):
+        raise HTTPException(401, "Nicht angemeldet")
+    if write:
+        if request.headers.get("x-np") != "1":
+            raise HTTPException(403, "CSRF-Schutz")
+        if not S.allow_actions:
+            raise HTTPException(403, "Eingriffe sind ausgeschaltet (Einstellungen → Eingriffe)")
+
+
+def require_setting(request: Request) -> None:
+    """Einstellungen ändern: angemeldet + CSRF-Header, unabhängig davon, ob Eingriffe erlaubt sind."""
+    require(request)
+    if request.headers.get("x-np") != "1":
+        raise HTTPException(403, "CSRF-Schutz")
+
+
+# ====================================================================== App
+engine = Engine()
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    if S.password_generated:
+        log.warning("=" * 60)
+        log.warning("NAS Pulse Passwort (automatisch erzeugt): %s", S.password)
+        log.warning("Eigenes Passwort in NAS Pulse unter Einstellungen oder über NP_PASSWORD setzen.")
+        log.warning("=" * 60)
+    engine.store.add_event("info", "system", f"NAS Pulse {VERSION} gestartet" + (" (Demo-Modus)" if S.demo else ""))
+    await engine.start()
+    yield
+    for t in engine.tasks:
+        t.cancel()
+
+
+app = FastAPI(title="NAS Pulse", lifespan=lifespan, docs_url=None, redoc_url=None)
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.middleware("http")
+async def headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; "
+                                               "script-src 'self'; connect-src 'self' ws: wss:")
+    if request.url.path.startswith("/static/"):
+        # nach einem Container-Update sofort die neue Oberfläche laden (ETag spart trotzdem die Übertragung)
+        resp.headers.setdefault("Cache-Control", "no-cache")
+    return resp
+
+
+@app.get("/")
+async def index():
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+# --- AGPL-3.0 §13: Lizenz und Quellcode der laufenden Version für alle, die NAS Pulse übers Netz nutzen ---
+ROOT = Path(__file__).resolve().parent.parent
+_SOURCE: bytes | None = None
+
+
+def _build_source() -> bytes:
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name in ("LICENSE", "README.md", "Dockerfile", "requirements.txt", "app", "unraid"):
+            p = ROOT / name
+            if p.exists():
+                tar.add(p, arcname=f"nas-pulse-{VERSION}/{name}",
+                        filter=lambda ti: None if "__pycache__" in ti.name or ti.name.endswith(".pyc") else ti)
+    return buf.getvalue()
+
+
+@app.get("/license")
+async def license_text():
+    p = ROOT / "LICENSE"
+    text = p.read_text(encoding="utf-8") if p.exists() else "GNU Affero General Public License v3.0 – https://www.gnu.org/licenses/agpl-3.0.txt"
+    return PlainTextResponse(text)
+
+
+@app.get("/source")
+async def source():
+    global _SOURCE
+    if _SOURCE is None:
+        _SOURCE = await asyncio.to_thread(_build_source)
+    return Response(_SOURCE, media_type="application/gzip",
+                    headers={"Content-Disposition": f'attachment; filename="nas-pulse-{VERSION}-source.tar.gz"'})
+
+
+@app.get("/api/health")
+async def health():
+    return {"ok": True, "ts": engine.snap.get("ts")}
+
+
+@app.get("/api/me")
+async def me(request: Request):
+    return {"auth": valid_token(request.cookies.get("np_session")), "demo": S.demo, "version": VERSION,
+            "password_generated": S.password_generated}
+
+
+# ====================================================================== App-Erkennung
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")  # Tailscale vergibt Adressen aus diesem Bereich
+_SKIP_IF = ("lo", "docker", "br-", "veth", "virbr", "vnet", "shim", "vhost", "wg", "tap", "tun")
+
+
+def _own_addresses() -> dict:
+    """LAN- und Tailscale-Adressen des Servers (mit --network host sieht der Container die des Hosts)."""
+    lan, ts = [], []
+    stats = psutil.net_if_stats()
+    for name, addrs in psutil.net_if_addrs().items():
+        if not (stats.get(name) and stats[name].isup):
+            continue
+        for a in addrs:
+            if a.family != socket.AF_INET:
+                continue
+            ip = ipaddress.ip_address(a.address)
+            if ip in _CGNAT:
+                ts.append(str(ip))
+            elif ip.is_private and not (ip.is_loopback or ip.is_link_local) and not name.startswith(_SKIP_IF):
+                lan.append((0 if name in ("br0", "bond0", "eth0") else 1, name, str(ip)))
+    return {"lan": [ip for _, _, ip in sorted(lan)], "tailscale": ts}
+
+
+@app.get("/api/discover")
+async def discover(request: Request):
+    """Für die Handy-App: Ist das NAS Pulse, und unter welchen Adressen ist der Server sonst erreichbar?
+    Adressen nur für Anfragen aus dem Heimnetz oder Tailnet, nie ins Internet."""
+    info = {"app": "nas-pulse", "version": VERSION, "name": socket.gethostname(), "port": S.port}
+    try:
+        client = ipaddress.ip_address(request.client.host if request.client else "")
+        if client.is_private or client.is_loopback or client in _CGNAT:
+            info["addresses"] = _own_addresses()
+    except ValueError:
+        pass
+    return info
+
+
+@app.post("/api/login")
+async def login(request: Request, body: dict = Body(...)):
+    ip = request.client.host if request.client else "?"
+    now = time.time()
+    fails = [t for t in _fails.get(ip, []) if now - t < 600]
+    _fails[ip] = fails
+    if len(fails) >= 5:
+        raise HTTPException(429, "Zu viele Fehlversuche – 10 Minuten warten")
+    if not S.check_password(str(body.get("password", ""))):
+        fails.append(now)
+        engine.store.add_event("warn", "audit", f"Fehlgeschlagener Login bei NAS Pulse von {ip}")
+        await asyncio.sleep(1)
+        raise HTTPException(401, "Falsches Passwort")
+    _fails.pop(ip, None)
+    engine.store.add_event("info", "audit", f"Login bei NAS Pulse von {ip}")
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie("np_session", make_token(), max_age=30 * 86400, httponly=True, samesite="strict",
+                    secure=request.url.scheme == "https")
+    return resp
+
+
+# ====================================================================== Einstellungen
+def _settings_state() -> dict:
+    return {"fields": S.describe(), "password_source": S.password_source, "demo": S.demo,
+            "container": {"port": S.port, "data_dir": str(S.data_dir)}}
+
+
+@app.get("/api/settings")
+async def settings_get(request: Request):
+    require(request)
+    return _settings_state()
+
+
+@app.post("/api/settings")
+async def settings_set(request: Request, body: dict = Body(...)):
+    require_setting(request)
+    changes = body.get("changes")
+    if not isinstance(changes, dict) or not changes:
+        raise HTTPException(400, "Keine Änderungen")
+    before = {k: getattr(S, k, None) for k in changes if k in FIELD}
+    errors = S.update(changes)
+    changed = [FIELD[k]["label"] for k in before if k not in errors and getattr(S, k) != before[k]]
+    if changed:  # Werte selbst nicht ins Protokoll (Benachrichtigungs-URL enthält oft ein Token)
+        engine.store.add_event("info", "audit", "Einstellungen geändert: " + ", ".join(changed))
+    return {**_settings_state(), "errors": errors}
+
+
+@app.post("/api/settings/password")
+async def settings_password(request: Request, body: dict = Body(...)):
+    require_setting(request)
+    if S.demo:
+        raise HTTPException(400, "Im Demo-Modus nicht möglich")
+    cur, new = str(body.get("current", "")), str(body.get("new", ""))
+    if not S.check_password(cur):
+        await asyncio.sleep(1)
+        raise HTTPException(400, "Das aktuelle Passwort stimmt nicht")
+    if len(new) < 8 or len(new) > 200:
+        raise HTTPException(400, "Das neue Passwort braucht mindestens 8 Zeichen")
+    S.set_password(new)
+    engine.store.add_event("info", "audit", "Passwort von NAS Pulse geändert, andere Anmeldungen abgemeldet")
+    resp = JSONResponse({"ok": True})  # neue Sitzung für dieses Gerät, alle anderen sind damit abgemeldet
+    resp.set_cookie("np_session", make_token(), max_age=30 * 86400, httponly=True, samesite="strict",
+                    secure=request.url.scheme == "https")
+    return resp
+
+
+@app.post("/api/settings/notify-test")
+async def settings_notify_test(request: Request, body: dict = Body(default={})):
+    require_setting(request)
+    url = str(body.get("url") or S.notify_url or "").strip()
+    try:
+        url = S.coerce("notify_url", url)
+    except ValueError as e:
+        raise HTTPException(400, f"Adresse {e}")
+    err = await notify("NAS Pulse", "Testnachricht – Benachrichtigungen funktionieren.", "info", url=url)
+    if err:
+        raise HTTPException(502, f"Nicht angekommen: {err}")
+    return {"ok": True}
+
+
+@app.post("/api/logout")
+async def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("np_session")
+    return resp
+
+
+@app.get("/api/snapshot")
+async def snapshot(request: Request):
+    require(request)
+    return engine.snap
+
+
+@app.get("/api/processes")
+async def processes(request: Request):
+    require(request)
+    return sorted(engine.all_procs, key=lambda p: -p["cpu"])
+
+
+@app.get("/api/history")
+async def history(request: Request, keys: str = "cpu", range: int = 3600):
+    require(request)
+    return engine.store.history([k for k in keys.split(",") if k], max(60, min(range, S.history_days * 86400)))
+
+
+@app.get("/api/history/keys")
+async def history_keys(request: Request, prefix: str = "g_cpu:"):
+    require(request)
+    return engine.store.keys(prefix)
+
+
+@app.get("/api/top")
+async def top(request: Request, range: int = 86400):
+    require(request)
+    return {"items": engine.store.top(max(300, min(range, S.history_days * 86400))), "price_kwh": engine.tariff.price(), "currency": engine.tariff.currency}
+
+
+@app.get("/api/events")
+async def events(request: Request, limit: int = 200, category: str | None = None):
+    require(request)
+    return engine.store.events(min(limit, 1000), category)
+
+
+@app.get("/api/security")
+async def get_security(request: Request):
+    require(request)
+    return engine.security
+
+
+@app.post("/api/security/rescan")
+async def rescan(request: Request):
+    require(request)
+    return await engine.run_security()
+
+
+@app.get("/api/tariff")
+async def tariff_state(request: Request):
+    require(request)
+    return engine.tariff.state()
+
+
+@app.get("/api/tariff/search")
+async def tariff_search(request: Request, q: str = ""):
+    require(request)
+    try:
+        return await engine.tariff.search(q[:60])
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/tariff")
+async def tariff_set(request: Request, body: dict = Body(...)):
+    require_setting(request)
+    try:
+        mid = body.get("municipality_id")
+        st = await engine.tariff.set(int(mid) if mid else None, str(body.get("category") or "H4"), body.get("operator") or None)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    if st["municipality"]:
+        engine.store.add_event("info", "system", f"Strompreis: {st['municipality']['name']} ({st['category']})"
+                               + (f", {st['rp_incl']:.2f} Rp./kWh inkl. MWST" if st["active"] else ""))
+    else:
+        engine.store.add_event("info", "system", f"Strompreis: fester Wert {S.price_kwh} pro kWh")
+    return st
+
+
+@app.post("/api/speedtest")
+async def speedtest(request: Request):
+    require(request)
+    if S.demo:
+        engine.inet.state["speedtest"] = {"ts": time.time(), "down_mbps": 912.4, "up_mbps": 48.7, "latency_ms": 11.2, "running": False}
+        return engine.inet.state["speedtest"]
+    res = await engine.inet.speedtest()
+    if not res.get("error"):
+        engine.store.add_event("info", "internet", f"Speedtest: ↓ {res['down_mbps']} Mbit/s, ↑ {res['up_mbps']} Mbit/s")
+    return res
+
+
+@app.get("/api/container/{cid}/logs")
+async def container_logs(request: Request, cid: str, tail: int = 300):
+    require(request)
+    if S.demo:
+        return {"logs": engine.demo.logs(cid)}
+    return {"logs": await engine.docker.logs(cid, min(tail, 5000))}
+
+
+@app.post("/api/container/{cid}/action")
+async def container_action(request: Request, cid: str, body: dict = Body(...)):
+    require(request, write=True)
+    action, cpus, mem = body.get("action"), body.get("cpus"), body.get("mem")
+    name = next((c["name"] for c in engine.containers if c["id"] == cid), cid[:12])
+    ip = request.client.host if request.client else "?"
+    try:
+        if S.demo:
+            msg = engine.demo.container_action(cid, action, cpus, mem)
+        else:
+            msg = await engine.docker.action(cid, action, cpus, mem)
+    except Exception as e:
+        engine.store.add_event("warn", "audit", f"Aktion '{action}' auf Container {name} fehlgeschlagen: {e}")
+        raise HTTPException(400, str(e))
+    engine.store.add_event("info", "audit", f"Container {name} {msg} (von {ip})")
+    return {"ok": True, "message": f"{name} {msg}"}
+
+
+@app.post("/api/process/{pid}/action")
+async def process_action(request: Request, pid: int, body: dict = Body(...)):
+    require(request, write=True)
+    action = body.get("action")
+    ip = request.client.host if request.client else "?"
+    if S.demo:
+        engine.store.add_event("info", "audit", f"[Demo] Prozess {pid}: {action}")
+        return {"ok": True, "message": f"[Demo] Aktion '{action}' ausgeführt"}
+    try:
+        p = psutil.Process(pid)
+        name = p.name()
+        if body.get("ctime") and abs(p.create_time() - float(body["ctime"])) > 1:
+            raise HTTPException(409, "Der Prozess existiert nicht mehr (PID wurde neu vergeben)")
+        kthread = p.ppid() == 2 or pid in (1, 2)
+        if pid == os.getpid() or kthread:
+            raise HTTPException(403, "System-/Kernel-Prozess – geschützt")
+        if action in ("term", "kill") and name in PROTECTED:
+            raise HTTPException(403, f"{name} ist ein wichtiger Systemdienst und kann hier nicht beendet werden")
+        targets = [p] + (p.children(recursive=True) if action in ("throttle", "unthrottle") else [])
+        if action == "term":
+            p.terminate()
+            msg = "beendet (SIGTERM)"
+        elif action == "kill":
+            p.kill()
+            msg = "hart beendet (SIGKILL)"
+        elif action == "throttle":
+            for t in targets:
+                with contextlib.suppress(Exception):
+                    t.nice(19)
+                with contextlib.suppress(Exception):
+                    t.ionice(psutil.IOPRIO_CLASS_IDLE)
+            msg = f"gedrosselt (niedrigste CPU-/IO-Priorität, {len(targets)} Prozesse)"
+        elif action == "unthrottle":
+            for t in targets:
+                with contextlib.suppress(Exception):
+                    t.nice(0)
+                with contextlib.suppress(Exception):
+                    t.ionice(psutil.IOPRIO_CLASS_BE, 4)
+            msg = "Priorität normalisiert"
+        else:
+            raise HTTPException(400, "Unbekannte Aktion")
+    except psutil.NoSuchProcess:
+        raise HTTPException(404, "Prozess existiert nicht mehr")
+    except psutil.AccessDenied:
+        raise HTTPException(403, "Keine Berechtigung (Container braucht --pid=host und Root)")
+    engine.store.add_event("info", "audit", f"Prozess {name} (PID {pid}) {msg} (von {ip})")
+    return {"ok": True, "message": f"{name} {msg}"}
+
+
+@app.websocket("/ws")
+async def ws(websocket: WebSocket):
+    if not valid_token(websocket.cookies.get("np_session")):
+        await websocket.close(code=4401)
+        return
+    await websocket.accept()
+    engine.clients.add(websocket)
+    try:
+        if engine.snap:
+            await websocket.send_json(engine.snap)
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        engine.clients.discard(websocket)
+
+
+def run() -> None:
+    import uvicorn
+    uvicorn.run(app, host=os.environ.get("NP_BIND", "0.0.0.0"), port=S.port, log_level="warning", proxy_headers=False)
+
+
+if __name__ == "__main__":
+    run()

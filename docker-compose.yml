@@ -1,0 +1,26 @@
+# Alternative zum Unraid-Template (z. B. mit dem Plugin "Docker Compose Manager").
+services:
+  nas-pulse:
+    image: ghcr.io/blauersamtt/nas-pulse:latest
+    # build: .               # oder selbst bauen statt herunterladen
+    container_name: nas-pulse
+    restart: unless-stopped
+    network_mode: host        # echte Netzwerk-Schnittstellen, Ports & USV (apcupsd auf 127.0.0.1)
+    pid: host                 # sieht alle Prozesse des Servers -> "wer verbraucht was"
+    cap_add:
+      - SYS_PTRACE            # Lese-/Schreibrate & Datei-Fortschritt anderer Prozesse (Restzeit)
+    environment:
+      - NP_PASSWORD=bitte-aendern
+      - NP_PORT=8765
+      - NP_PRICE_KWH=0.30          # fester Preis, gilt ohne Gemeinde
+      # - NP_GEMEINDE=8001         # Schweiz: Gemeinde oder PLZ -> Tarif automatisch von der ElCom
+      # - NP_NOTIFY_URL=https://ntfy.sh/mein-geheimes-thema
+      # - NP_ALLOW_ACTIONS=0   # nur anzeigen, keine Eingriffe
+      - TZ=Europe/Berlin
+    volumes:
+      - /mnt/user/appdata/nas-pulse:/config
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /sys:/host/sys:ro
+      - /var/local/emhttp:/host/emhttp:ro
+      - /boot/config:/host/boot-config:ro
+      - /var/log:/host/log:ro

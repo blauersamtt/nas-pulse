@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only · Copyright (C) 2026 zerokool -->
+<html lang="de" data-theme="light" data-palette="mono">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAS Pulse</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/icon.png" type="image/png" sizes="256x256">
+<link rel="apple-touch-icon" href="/static/icon.png">
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="mesh" aria-hidden="true"><i></i><i></i><i></i></div>
+
+<div id="login" class="login hidden">
+  <form id="login-form" class="login-box">
+    <span class="logo-mark" data-icon="logo"></span>
+    <h1>NAS Pulse</h1>
+    <p class="muted">Monitoring für deinen Unraid-Server</p>
+    <input id="login-pw" type="password" placeholder="Passwort" autocomplete="current-password" aria-label="Passwort" autofocus>
+    <button type="submit" class="btn primary">Anmelden</button>
+    <p id="login-err" class="err" role="alert"></p>
+    <p class="credit">made with <svg class="heart" viewBox="0 0 24 24" role="img" aria-label="love"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 3 4.5 6.7 4.5c2.1 0 3.6 1.1 5.3 3 1.7-1.9 3.2-3 5.3-3 3.7 0 5.8 3.9 4.3 7.3C19.5 16.4 12 21 12 21z"/></svg> by zerokool</p>
+    <p id="login-hint" class="muted small hidden">Kein eigenes Passwort gesetzt: Das automatisch erzeugte Passwort steht im Container-Log
+      (Docker → nas-pulse → Logs) und in <code>appdata/nas-pulse/initial_password.txt</code>.</p>
+  </form>
+</div>
+
+<div id="app" class="app hidden">
+  <div class="dock-wrap">
+    <nav class="dock" id="dock" aria-label="Bereiche"></nav>
+  </div>
+  <main>
+    <header class="topbar">
+      <div class="host"><span class="host-av" id="host-av">–</span><div style="min-width:0"><b id="host-name">NAS</b><small id="host-line"></small></div></div>
+      <div id="alerts-top" class="alerts-top"></div>
+      <span id="conn" class="live"><i></i><span>verbinde…</span></span>
+    </header>
+    <div id="demo-banner" class="banner hidden">Demo-Modus: Es werden Beispieldaten angezeigt. Auf dem Unraid-Server ohne <code>NP_DEMO</code> starten.</div>
+    <div class="hero" id="hero"><div><h1 id="page-title" class="rise"></h1><div class="sub" id="page-sub"></div></div><div class="right" id="hero-right"></div></div>
+    <section id="page"></section>
+    <footer class="credit foot">
+      <span>made with <svg class="heart" viewBox="0 0 24 24" role="img" aria-label="love"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 3 4.5 6.7 4.5c2.1 0 3.6 1.1 5.3 3 1.7-1.9 3.2-3 5.3-3 3.7 0 5.8 3.9 4.3 7.3C19.5 16.4 12 21 12 21z"/></svg> by zerokool</span>
+      <span><a href="/license" target="_blank" rel="noopener">AGPL-3.0</a> · <a href="/source" download>Quellcode</a> · <span id="app-version"></span></span>
+    </footer>
+  </main>
+</div>
+
+<div id="modal" class="modal hidden"><div class="modal-box" id="modal-box" role="dialog" aria-modal="true"></div></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<div id="ftip" class="floattip tip hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

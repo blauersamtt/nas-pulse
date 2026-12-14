@@ -1,0 +1,1471 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 zerokool
+'use strict';
+/* NAS Pulse – Weboberfläche (ohne externe Bibliotheken) */
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const S = { snap: null, page: 'overview', buf: [], open: new Set(), procQ: '', allProcs: null, histRange: 3600, evCat: '',
+  hbMetric: 'cpu', live: 'cpu', scope: 'all', h24: null,
+  ws: null, retry: 1000, charts: {}, timer: null, badIcons: new Set(), modalResolve: null };
+
+/* ------------------------------------------------------------------ Formatierung */
+function fmtB(b, dec = 1) {
+  if (b == null) return '–';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0; b = +b;
+  while (Math.abs(b) >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return `${b.toFixed(i && b < 100 ? dec : 0)} ${u[i]}`;
+}
+function fmtD(b) { // Plattengrößen dezimal wie bei Herstellern
+  if (b == null) return '–';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0; b = +b;
+  while (b >= 1000 && i < u.length - 1) { b /= 1000; i++; }
+  return `${b.toFixed(b < 10 && i ? 1 : 0)} ${u[i]}`;
+}
+const fmtRate = (bps) => (bps == null ? '–' : `${fmtB(bps)}/s`);
+function fmtBits(bps) {
+  if (bps == null) return '–';
+  const v = bps * 8;
+  if (v >= 1e9) return `${(v / 1e9).toFixed(2)} Gbit/s`;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(1)} Mbit/s`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(0)} kbit/s`;
+  return `${v.toFixed(0)} bit/s`;
+}
+function fmtDur(s) {
+  if (s == null || isNaN(s)) return '–';
+  s = Math.max(0, Math.round(s));
+  if (s < 90) return `${s} s`;
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')} min`;
+  return `${Math.floor(s / 86400)} T ${Math.floor((s % 86400) / 3600)} h`;
+}
+const now = () => Date.now() / 1000;
+const ago = (ts) => (ts ? `vor ${fmtDur(now() - ts)}` : '–');
+const fmtTime = (ts) => new Date(ts * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const n1 = (v, d = 1) => (v == null ? '–' : (+v).toLocaleString('de-DE', { maximumFractionDigits: d, minimumFractionDigits: d }));
+const n0 = (v) => (v == null ? '–' : Math.round(v).toLocaleString('de-DE'));
+const lvl = (p, mid = 50, high = 80) => (p >= high ? 'high' : p >= mid ? 'mid' : 'low');
+const bar = (p, cls) => `<div class="bar ${cls ?? lvl(p)}"><i style="width:${Math.min(100, Math.max(0, +p || 0)).toFixed(1)}%"></i></div>`;
+const pct = (p, cls) => `<span class="pct ${cls ?? lvl(p)}">${p == null ? '–' : Math.round(p) + '%'}</span>`;
+const tcls = (t, warn = 70, crit = 85) => (t == null ? '' : t >= crit ? 't-crit' : t >= warn ? 't-warn' : 't-ok');
+const tag = (txt, cls = '') => `<span class="tag ${cls}">${esc(txt)}</span>`;
+const KIND = { container: 'Docker', vm: 'VM', system: 'Unraid', kernel: 'Kernel', host: 'Host' };
+
+/* ------------------------------------------------------------------ Symbole (Linien-Icons im 24er-Raster) */
+const IC = {
+  logo: '<path d="M3 13h4l2.5-6 4 11 2.5-7 1.5 2H21"/>',
+  settings: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/>',
+  cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
+  services: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  processes: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+  network: '<path d="m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16"/>',
+  storage: '<path d="M22 12H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/><path d="M6 16h.01M10 16h.01"/>',
+  power: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
+  security: '<path d="M20 13c0 5-3.5 7.5-7.7 9a1 1 0 0 1-.6 0C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.2-2.7a1.2 1.2 0 0 1 1.6 0C14.5 3.8 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  history: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/>',
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/>',
+  palette: '<path d="M12 2a10 10 0 0 0 0 20c1 0 1.6-.8 1.6-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.5-.7-.5-1.1 0-.9.8-1.7 1.7-1.7h2c3 0 5.6-2.5 5.6-5.5C22 6 17.5 2 12 2z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="10.5" cy="6.5" r="1"/><circle cx="15.5" cy="7.5" r="1"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>',
+  up: '<path d="m6 11 6-6 6 6M12 19V5"/>',
+  right: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  xc: '<circle cx="12" cy="12" r="9"/><path d="m15 9-6 6M9 9l6 6"/>',
+  warn: '<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3"/><path d="M12 9v4M12 17h.01"/>',
+  ok: '<path d="M20 6 9 17l-5-5"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  temp: '<path d="M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z"/>',
+};
+const ico = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[k] || ''}</svg>`;
+const SEV_IC = { crit: 'xc', warn: 'warn', info: 'info', ok: 'ok' };
+const SEV_TXT = { crit: 'kritisch', warn: 'Warnung', info: 'Hinweis', ok: 'in Ordnung' };
+const sevHtml = (l, sm = false) => `<span class="sev ${esc(l)}${sm ? ' sm' : ''}" title="${SEV_TXT[l] || ''}">${ico(SEV_IC[l] || 'info')}</span>`;
+const info = (t) => `<span class="ico-i" title="${esc(t)}" role="note" aria-label="${esc(t)}" tabindex="0">${ico('info')}</span>`;
+
+/* Zahl weich zum neuen Wert zählen lassen (wie die Vorlage) */
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function setNum(el, v, fmt, dur = 900) {
+  if (!el) return;
+  if (v == null || isNaN(v)) { cancelAnimationFrame(el._raf); el.textContent = '–'; el._v = null; return; }
+  const from = el._v ?? 0; el._v = v;
+  cancelAnimationFrame(el._raf);
+  if (REDUCED || from === v) { el.textContent = fmt(v); return; }
+  const t0 = performance.now();
+  const step = (t) => { const k = Math.min(1, (t - t0) / dur), e = 1 - (1 - k) ** 3; el.textContent = fmt(from + (v - from) * e); if (k < 1) el._raf = requestAnimationFrame(step); };
+  el._raf = requestAnimationFrame(step);
+}
+const setHtml = (el, h) => { if (el && el._h !== h) { el.innerHTML = h; el._h = h; } };
+
+const initials = (name) => { const p = String(name || '?').split(/[\s\-_.]+/).filter(Boolean); return esc((p.length >= 2 ? p[0][0] + p[1][0] : (p[0] || '?').slice(0, 2)).toUpperCase()); };
+const hueOf = (name) => [...(name || '')].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) % 360;
+function avatar(name, icon) {
+  const hue = hueOf(name);
+  if (icon && /^https?:\/\//.test(icon) && !S.badIcons.has(icon))
+    return `<img src="${esc(icon)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fb="${initials(name)}" data-hue="${hue}">`;
+  return `<span class="avatar" style="--h:${hue}">${initials(name)}</span>`;
+}
+document.addEventListener('error', (e) => {
+  const t = e.target;
+  if (t.tagName === 'IMG' && t.dataset.fb) {
+    S.badIcons.add(t.getAttribute('src'));
+    const s = document.createElement('span');
+    s.className = 'avatar'; s.style.setProperty('--h', t.dataset.hue); s.textContent = t.dataset.fb;
+    t.replaceWith(s);
+  }
+}, true);
+
+/* ------------------------------------------------------------------ API */
+async function api(path, opts = {}) {
+  const o = { credentials: 'same-origin', headers: {}, ...opts };
+  if (o.body && typeof o.body !== 'string') { o.body = JSON.stringify(o.body); o.headers['Content-Type'] = 'application/json'; }
+  if (o.method && o.method !== 'GET') o.headers['X-NP'] = '1';
+  const r = await fetch(path, o);
+  if (r.status === 401 && !path.includes('login')) { showLogin(); throw new Error('Nicht angemeldet'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  return data;
+}
+function toast(msg, err = false) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
+  $('#toasts').appendChild(t); setTimeout(() => t.remove(), err ? 7000 : 4000);
+}
+
+/* ------------------------------------------------------------------ Modal */
+function modal(html, wide = false) {
+  const b = $('#modal-box'); b.className = 'modal-box' + (wide ? ' wide' : ''); b.innerHTML = html;
+  $('#modal').classList.remove('hidden'); return b;
+}
+function closeModal(val = null) {
+  $('#modal').classList.add('hidden'); $('#modal-box').innerHTML = '';
+  const r = S.modalResolve; S.modalResolve = null; if (r) r(val);
+}
+function confirmModal(title, text, ok = 'OK', danger = false) {
+  return new Promise((res) => {
+    S.modalResolve = res;
+    modal(`<h3>${esc(title)}</h3><p>${esc(text)}</p><div class="acts"><button class="btn" data-modal="cancel">Abbrechen</button>
+      <button class="btn ${danger ? 'danger' : 'primary'}" data-modal="ok">${esc(ok)}</button></div>`);
+  });
+}
+function promptModal(title, text, def = '') {
+  return new Promise((res) => {
+    S.modalResolve = res;
+    const b = modal(`<h3>${esc(title)}</h3><p>${esc(text)}</p><input type="text" id="prompt-in" value="${esc(def)}" style="width:100%">
+      <div class="acts"><button class="btn" data-modal="cancel">Abbrechen</button><button class="btn primary" data-modal="prompt">OK</button></div>`);
+    const i = $('#prompt-in', b); i.focus(); i.select();
+    i.addEventListener('keydown', (e) => { if (e.key === 'Enter') closeModal(i.value); });
+  });
+}
+$('#modal').addEventListener('click', (e) => {
+  if (e.target.id === 'modal') return closeModal(null);
+  const m = e.target.closest('[data-modal]'); if (!m) return;
+  const k = m.dataset.modal;
+  closeModal(k === 'ok' ? true : k === 'prompt' ? $('#prompt-in').value : k === 'cancel' ? (S.modalResolve ? null : null) : null);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { if (!$('#modal').classList.contains('hidden')) closeModal(null); palettePop(false); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.tile[data-go]')) { e.preventDefault(); location.hash = e.target.dataset.go; }
+});
+
+/* ------------------------------------------------------------------ Diagramme */
+const niceMax = (v) => { const p = 10 ** Math.floor(Math.log10(v)); const n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; };
+// Farben aus den CSS-Tokens lesen, damit Palette und Hell/Dunkel auch im Canvas gelten
+const tok = (c, cs = getComputedStyle(document.documentElement)) => { const m = /^var\((--[\w-]+)\)$/.exec(c || ''); return m ? cs.getPropertyValue(m[1]).trim() : c; };
+function withA(c, a) {
+  if (c.startsWith('#')) { let h = c.slice(1); if (h.length === 3) h = [...h].map((x) => x + x).join(''); const n = parseInt(h.slice(0, 6), 16); return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`; }
+  const m = /rgba?\(([^)]+)\)/.exec(c); if (m) { const p = m[1].split(',').map((s) => s.trim()); return `rgba(${p[0]},${p[1]},${p[2]},${a})`; }
+  return c;
+}
+class Chart {
+  constructor(canvas, o = {}) {
+    this.c = canvas; this.o = o; this.series = []; this.hx = null;
+    canvas.addEventListener('mousemove', (e) => { this.hx = e.clientX - canvas.getBoundingClientRect().left; this.draw(); });
+    canvas.addEventListener('mouseleave', () => { this.hx = null; this.draw(); });
+  }
+  set(series) { this.series = series; this.draw(); }
+  draw() {
+    const c = this.c, o = this.o, dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+    if (!W || !H) return;
+    if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+    const x = c.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
+    const mini = !!o.mini, L = mini ? 0 : 54, R = mini ? 0 : 10, T = mini ? 2 : 8, B = mini ? 0 : 20;
+    const all = this.series.flatMap((s) => s.data.filter((p) => p[1] != null));
+    const cs = getComputedStyle(document.documentElement), CF = tok('var(--faint)', cs), CL = tok('var(--line-2)', cs);
+    x.font = `600 11px ${getComputedStyle(document.body).fontFamily}`;
+    if (!all.length) { if (!mini) { x.fillStyle = CF; x.fillText('Noch keine Daten', L + 10, H / 2); } return; }
+    let t1 = Math.max(...all.map((p) => p[0])), t0 = Math.min(...all.map((p) => p[0]));
+    if (o.span) { t1 = Math.max(t1, now()); t0 = t1 - o.span; }
+    if (t1 <= t0) t1 = t0 + 1;
+    const vmin = o.min ?? 0;
+    let vmax = o.max ?? niceMax(Math.max(...all.map((p) => p[1])) * 1.1 || 1);
+    if (vmax <= vmin) vmax = vmin + 1;
+    const X = (t) => L + ((t - t0) / (t1 - t0)) * (W - L - R), Y = (v) => T + (1 - (v - vmin) / (vmax - vmin)) * (H - T - B);
+    if (!mini) {
+      x.strokeStyle = CL; x.fillStyle = CF; x.lineWidth = 1; x.textAlign = 'right'; x.setLineDash([3, 4]);
+      for (let i = 0; i <= 4; i++) {
+        const v = vmin + ((vmax - vmin) * i) / 4, y = Math.round(Y(v)) + 0.5;
+        x.beginPath(); x.moveTo(L, y); x.lineTo(W - R, y); x.stroke();
+        x.fillText((o.fmt || n0)(v), L - 8, y + 4);
+      }
+      x.setLineDash([]); x.textAlign = 'center';
+      const long = t1 - t0 > 2 * 86400;
+      for (let i = 0; i <= 4; i++) {
+        const t = t0 + ((t1 - t0) * i) / 4, d = new Date(t * 1000);
+        const lab = long ? d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString('de-DE', { hour: '2-digit' }) + 'h'
+          : d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+        x.fillText(lab, Math.min(Math.max(X(t), L + 20), W - R - 20), H - 5);
+      }
+    }
+    for (const s of this.series) {
+      const pts = s.data.filter((p) => p[1] != null && p[0] >= t0);
+      if (!pts.length) continue;
+      // Lücken (Server aus, Container neu erstellt …) nicht überbrücken. Live-Daten mischen 2-s- und 10-s-Werte,
+      // darum zählt der grössere übliche Abstand (90 %-Wert) und eine Untergrenze von 30 s, nicht der häufigste.
+      let gap = o.gap;
+      if (!gap) {
+        const d = pts.slice(1).map((p, i) => p[0] - pts[i][0]).sort((a, b) => a - b);
+        gap = d.length ? Math.max(d[Math.floor(d.length * 0.9)] * 3, 30) : Infinity;
+      }
+      const segs = [[]];
+      pts.forEach((p, i) => { if (i && p[0] - pts[i - 1][0] > gap) segs.push([]); segs[segs.length - 1].push(p); });
+      const col = tok(s.color, cs);
+      for (const seg of segs) {
+        x.beginPath();
+        seg.forEach((p, i) => { const px = X(p[0]), py = Y(Math.min(p[1], vmax)); i ? x.lineTo(px, py) : x.moveTo(px, py); });
+        if (seg.length === 1) x.lineTo(X(seg[0][0]) + 1.5, Y(Math.min(seg[0][1], vmax)));
+        x.strokeStyle = col; x.lineWidth = mini ? 1.4 : 2.2; x.lineJoin = 'round'; x.lineCap = 'round'; x.stroke();
+        if (s.fill) {
+          x.lineTo(X(seg[seg.length - 1][0]), Y(vmin)); x.lineTo(X(seg[0][0]), Y(vmin)); x.closePath();
+          const g = x.createLinearGradient(0, T, 0, H - B); g.addColorStop(0, withA(col, 0.26)); g.addColorStop(1, withA(col, 0.01));
+          x.fillStyle = g; x.fill();
+        }
+      }
+    }
+    if (this.hx != null && !mini && this.hx > L) {
+      const t = t0 + ((this.hx - L) / (W - L - R)) * (t1 - t0);
+      x.strokeStyle = CL; x.setLineDash([3, 3]); x.beginPath(); x.moveTo(this.hx + 0.5, T); x.lineTo(this.hx + 0.5, H - B); x.stroke(); x.setLineDash([]);
+      const rows = [new Date(t * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: t1 - t0 < 3600 ? '2-digit' : undefined })];
+      const cols = [null];
+      for (const s of this.series) {
+        let best = null;
+        for (const p of s.data) if (p[1] != null && (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t))) best = p;
+        if (best) { rows.push(`${s.label}: ${(o.fmt || n0)(best[1])}`); cols.push(tok(s.color, cs)); }
+      }
+      const w = Math.max(...rows.map((r) => x.measureText(r).width)) + 34, h = rows.length * 17 + 12;
+      const bx = this.hx + w + 12 > W ? this.hx - w - 10 : this.hx + 10;
+      const pill = tok('var(--pill)', cs), onp = tok('var(--on-pill)', cs);
+      x.fillStyle = pill; x.beginPath(); if (x.roundRect) x.roundRect(bx, T, w, h, 10); else x.rect(bx, T, w, h); x.fill();
+      x.textAlign = 'left';
+      rows.forEach((r, i) => {
+        const y = T + 19 + i * 17;
+        if (cols[i]) { x.fillStyle = cols[i]; x.beginPath(); if (x.roundRect) x.roundRect(bx + 10, y - 8, 9, 9, 2.5); else x.rect(bx + 10, y - 8, 9, 9); x.fill(); x.strokeStyle = withA(onp, 0.35); x.lineWidth = 1; x.stroke(); }
+        x.fillStyle = onp; x.globalAlpha = i ? 1 : 0.7; x.fillText(r, bx + (cols[i] ? 26 : 10), y); x.globalAlpha = 1;
+      });
+    }
+  }
+}
+const legend = (items) => `<div class="legend">${items.map(([l, c]) => `<span><i style="background:${c}"></i>${esc(l)}</span>`).join('')}</div>`;
+function chart(id, o) {
+  const c = document.getElementById(id); if (!c) return null;
+  if (!S.charts[id] || S.charts[id].c !== c) S.charts[id] = new Chart(c, o);
+  else if (o && Object.keys(o).length) S.charts[id].o = o; // z. B. neuer Zeitraum → neue Lückenschwelle
+  return S.charts[id];
+}
+const COL = { cpu: 'var(--c1)', io: 'var(--c3)', temp: 'var(--c4)', pkg: 'var(--c5)', ups: 'var(--c3)', rx: 'var(--c1)', tx: 'var(--c4)', lat: 'var(--c3)', mem: 'var(--c2)', temp2: 'var(--c5)' };
+const PAL = ['var(--c1)', 'var(--c4)', 'var(--c3)', 'var(--c5)', 'var(--c2)'];
+
+/* ------------------------------------------------------------------ Bausteine der Vorlage */
+// Segment-Umschalter: die Pille gleitet nur auf der x-Achse
+const seg = (name, items, cur) => {
+  const i = Math.max(0, items.findIndex(([v]) => String(v) === String(cur)));
+  return `<div class="seg" data-seg="${name}" style="--n:${items.length};--i:${i}" role="group">${items.map(([v, l]) =>
+    `<button type="button" data-v="${esc(v)}" class="${String(v) === String(cur) ? 'on' : ''}" aria-pressed="${String(v) === String(cur)}">${esc(l)}</button>`).join('')}</div>`;
+};
+const delta = (d, unit, title) => (d == null || isNaN(d) ? '' :
+  `<span class="delta ${d < 0 ? 'dn' : ''}" title="${esc(title || '')}">${ico('up')}${n1(Math.abs(d), Math.abs(d) < 10 ? 1 : 0)}${unit}</span>`);
+
+// Farbige Kennzahl-Kacheln mit Mini-Grafik; DOM bleibt stehen, damit Zahlen und Balken animieren
+function tiles(slot, specs) {
+  const box = document.querySelector(`#page [data-slot="${slot}"]`); if (!box) return;
+  const key = specs.map((t) => t.id).join('|');
+  if (box._key !== key) {
+    box._key = key;
+    box.innerHTML = specs.map((t, i) => `<article class="tile t-${t.tone} s3 land" style="--i:${i}" data-go="${t.go}" data-tile="${t.id}" tabindex="0" role="link">
+      <h3>${esc(t.label)} ${info(t.tip)}</h3>
+      <div class="row"><div style="min-width:0"><p class="v"><span class="n">–</span><small class="u"></small></p><div class="sub"></div></div><div class="viz" aria-hidden="true"></div></div>
+      <div class="more">${esc(t.more)} ${ico('right')}</div></article>`).join('');
+  }
+  for (const t of specs) {
+    const el = box.querySelector(`[data-tile="${t.id}"]`);
+    setNum(el.querySelector('.n'), t.value, t.fmt, 1100);
+    el.querySelector('.u').textContent = t.unit || '';
+    setHtml(el.querySelector('.sub'), t.sub || '');
+    el.classList.toggle('alarm', !!t.alarm);
+    viz(el.querySelector('.viz'), t.viz);
+  }
+}
+function viz(box, v) {
+  if (!box || !v) return;
+  const n = (v.values || []).length, key = `${v.type}:${n}`;
+  if (box._type !== key) {
+    box._type = key;
+    if (v.type === 'bars') box.innerHTML = `<span class="mbars">${'<span><i></i></span>'.repeat(n)}</span>`;
+    else if (v.type === 'eq') box.innerHTML = `<span class="eq">${'<span><i></i></span>'.repeat(n)}</span>`;
+    else if (v.type === 'ring') box.innerHTML = `<span class="ring"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="17" fill="none" stroke-width="5" style="stroke:var(--well)"/>
+      <circle class="arc" cx="22" cy="22" r="17" fill="none" stroke-width="5" style="stroke:var(--c3)" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg><b></b></span>`;
+    else if (v.type === 'spark') box.innerHTML = `<svg class="spark" viewBox="0 0 84 40"><path class="a" style="fill:var(--c1);opacity:.2"/>
+      <path class="l" fill="none" style="stroke:var(--c1);transition:stroke-dashoffset 1.3s var(--inout)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"/>
+      <circle r="3.2" stroke-width="2.2" style="fill:var(--surface);stroke:var(--c1)"/></svg>`;
+    void box.offsetWidth; // Startzustand übernehmen, damit die erste Änderung animiert
+  }
+  if (v.type === 'bars' || v.type === 'eq') {
+    const max = v.max || Math.max(1e-9, ...v.values), f = v.type === 'bars' ? 0.92 : 1;
+    box.querySelectorAll('i').forEach((i, k) => { i.style.transform = `translateY(${(1 - Math.min(1, ((v.values[k] || 0) / max) * f)) * 100}%)`; });
+  } else if (v.type === 'ring') {
+    box.querySelector('.arc').style.strokeDashoffset = 100 - Math.max(0, Math.min(100, v.value || 0));
+    box.querySelector('b').textContent = `${Math.round(v.value || 0)}%`;
+  } else if (v.type === 'spark') {
+    const vals = v.values.length > 1 ? v.values : [0, 0];
+    const lo = Math.min(...vals) * 0.9, rng = Math.max(...vals) - lo || 1;
+    const xy = vals.map((y, i) => [4 + (i * 76) / (vals.length - 1), 34 - ((y - lo) / rng) * 28]);
+    const d = xy.map(([a, b], i) => `${i ? 'L' : 'M'}${a.toFixed(1)} ${b.toFixed(1)}`).join(' ');
+    box.querySelector('.l').setAttribute('d', d); box.querySelector('.l').style.strokeDashoffset = 0;
+    box.querySelector('.a').setAttribute('d', `${d} L80 40 L4 40 Z`);
+    const c = box.querySelector('circle'), e = xy[xy.length - 1]; c.setAttribute('cx', e[0].toFixed(1)); c.setAttribute('cy', e[1].toFixed(1));
+  }
+}
+
+// Halbrund-Tacho: ein Wert treibt Bogen, Knopf, Striche und Zahl
+function gauge(box, score, id) {
+  if (!box) return;
+  if (!box._g) {
+    box._g = 1;
+    const ticks = Array.from({ length: 31 }, (_, i) => {
+      const a = Math.PI - (i / 30) * Math.PI, r1 = 104, r2 = i % 5 === 0 ? 113 : 109;
+      return `<line class="tick" x1="${(120 + r1 * Math.cos(a)).toFixed(1)}" y1="${(125 - r1 * Math.sin(a)).toFixed(1)}" x2="${(120 + r2 * Math.cos(a)).toFixed(1)}" y2="${(125 - r2 * Math.sin(a)).toFixed(1)}"/>`;
+    }).join('');
+    const ARC = 'M30 125 A90 90 0 0 1 210 125';
+    box.innerHTML = `<div class="gauge"><svg viewBox="0 0 240 136" role="img" aria-label="Wert">
+      <defs><linearGradient id="gg-${id}" x1="0" x2="1" y1="0" y2="0"><stop offset="0" style="stop-color:var(--c2)"/><stop offset=".55" style="stop-color:var(--c1)"/><stop offset="1" style="stop-color:var(--c4)"/></linearGradient></defs>
+      <g>${ticks}</g><path d="${ARC}" fill="none" stroke-width="16" stroke-linecap="round" style="stroke:var(--well)"/>
+      <path class="arc" d="${ARC}" fill="none" stroke="url(#gg-${id})" stroke-width="16" stroke-linecap="round" pathLength="1" stroke-dasharray="1 2" stroke-dashoffset="1"/>
+      <g class="knob"><circle cx="30" cy="125" r="10" stroke-width="3" style="fill:var(--surface);stroke:var(--primary)"/><circle cx="30" cy="125" r="4" style="fill:var(--primary)"/></g></svg>
+      <div class="fig"><b>–</b><small>von 100 Punkten</small></div></div>`;
+    void box.offsetWidth;
+  }
+  const v = score == null ? 0 : Math.max(0, Math.min(100, score));
+  box.querySelector('.arc').style.strokeDashoffset = 1 - v / 100;
+  box.querySelector('.knob').style.transform = `rotate(${v * 1.8}deg)`;
+  const lit = score == null ? -1 : Math.round((v / 100) * 30);
+  box.querySelectorAll('.tick').forEach((t, i) => t.classList.toggle('on', i <= lit));
+  box.querySelector('svg').setAttribute('aria-label', score == null ? 'noch nicht geprüft' : `${Math.round(v)} von 100 Punkten`);
+  setNum(box.querySelector('.fig b'), score, n0, 1700);
+}
+const scoreTag = (v) => (v == null ? '' : v >= 85 ? tag('gut', 'ok') : v >= 60 ? tag('mittel', 'warn') : tag('kritisch', 'crit'));
+
+// Säulen mit wanderndem Fokus (Linse) und mitfahrendem Tooltip
+function hbars(box, cols, o) {
+  if (!box) return;
+  const n = cols.length;
+  if (box._n !== n) {
+    box._n = n; box._pinned = n - 1; box._shown = n - 1;
+    box.innerHTML = `<div class="hb"><div class="hb-plot"><div class="hb-axis">${'<div><i></i><span></span></div>'.repeat(5)}</div>
+      <div class="hb-avg"><span></span></div>
+      <div class="hb-cols" style="--n:${n}" role="group">
+        <div class="hb-lens"><span class="pillw"><span class="fill"><i class="cap"></i></span></span></div>
+        ${cols.map((_, i) => `<button type="button" class="hb-col" data-i="${i}"><span class="pillw"><span class="fill"></span></span><span class="lbl"></span></button>`).join('')}
+        <div class="hb-tip"><div class="tip"></div></div></div></div></div>`;
+    const area = box.querySelector('.hb-cols');
+    const at = (x) => { const r = area.getBoundingClientRect(); return Math.max(0, Math.min(n - 1, Math.floor(((x - r.left) / r.width) * n))); };
+    area.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') { const i = at(e.clientX); if (i !== box._shown) hbShow(box, i); } });
+    area.addEventListener('pointerleave', () => hbShow(box, box._pinned));
+    area.addEventListener('click', (e) => { box._pinned = at(e.clientX); hbShow(box, box._pinned); });
+    area.addEventListener('focusin', (e) => { const b = e.target.closest('.hb-col'); if (b) hbShow(box, +b.dataset.i); });
+    area.addEventListener('keydown', (e) => {
+      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!d) return;
+      e.preventDefault(); box._pinned = Math.max(0, Math.min(n - 1, box._shown + d)); area.querySelectorAll('.hb-col')[box._pinned].focus();
+    });
+    void box.offsetWidth;
+  }
+  box._cols = cols; box._o = o;
+  box.querySelectorAll('.hb-axis span').forEach((s, i) => { s.textContent = o.fmtAxis(o.max * (1 - i / 4)); });
+  box.querySelectorAll('.hb-col').forEach((c, i) => {
+    const v = cols[i].v;
+    c.querySelector('.fill').style.transform = `translateY(${v == null ? 100 : (1 - Math.min(1, v / o.max)) * 100}%)`;
+    c.querySelector('.fill').style.transitionDelay = box._drawn ? `${i * 15}ms` : `${300 + i * 35}ms`;
+    c.querySelector('.lbl').textContent = cols[i].label;
+    c.setAttribute('aria-label', cols[i].aria); c.tabIndex = i === box._pinned ? 0 : -1;
+  });
+  box._drawn = true;
+  const H = box.querySelector('.hb-plot').clientHeight || 230, avg = box.querySelector('.hb-avg');
+  avg.classList.toggle('hidden', o.avg == null);
+  if (o.avg != null) { avg.style.transform = `translateY(${H * (1 - Math.min(1, o.avg / o.max))}px)`; avg.querySelector('span').textContent = o.avgLabel; }
+  hbShow(box, box._shown);
+}
+function hbShow(box, i) {
+  box._shown = i;
+  const c = box._cols[i], o = box._o, n = box._n;
+  box.querySelectorAll('.hb-col').forEach((el, k) => el.classList.toggle('on', k === i));
+  const lens = box.querySelector('.hb-lens'), fy = c.v == null ? 100 : (1 - Math.min(1, c.v / o.max)) * 100;
+  lens.style.transform = `translateX(${i * 100}%)`;
+  lens.querySelector('.fill').style.transform = `translateY(${fy}%)`;
+  const H = box.querySelector('.hb-plot').clientHeight || 230, tip = box.querySelector('.hb-tip'), inner = tip.firstElementChild;
+  inner.innerHTML = c.tip;
+  const top = Math.max(-10, (H * fy) / 100 - (inner.offsetHeight || 80) - 14);
+  tip.style.transform = `translate(${i * 100}%, ${top}px)`;
+  inner.style.transform = `translateX(-${10 + (i / Math.max(1, n - 1)) * 80}%)`;
+}
+
+// Ring: Anteile an der gesamten CPU, freier Rest bleibt als Spur sichtbar
+function donut(box, parts, mid, sub) {
+  if (!box) return;
+  if (box._n !== parts.length) {
+    box._n = parts.length;
+    box.innerHTML = `<div class="donut-wrap"><div class="donut"><svg viewBox="0 0 150 150"><circle cx="75" cy="75" r="60" fill="none" stroke-width="18" style="stroke:var(--well)"/>
+      ${parts.map(() => '<circle class="seg" cx="75" cy="75" r="60" fill="none" stroke-width="18" pathLength="100" stroke-dasharray="0 100" stroke-dashoffset="0"/>').join('')}</svg>
+      <div class="mid"><b>–</b><small></small></div></div><div class="dlegend"></div></div>`;
+    void box.offsetWidth;
+  }
+  let start = 0;
+  box.querySelectorAll('circle.seg').forEach((c, i) => {
+    const p = parts[i], len = Math.max(0, Math.min(100 - start, p.v));
+    c.style.stroke = p.color; c.style.strokeDasharray = `${Math.max(0, len - (len > 1.2 ? 0.8 : 0))} ${100 - Math.max(0, len - 0.8)}`; c.style.strokeDashoffset = -start;
+    start += len;
+  });
+  setNum(box.querySelector('.mid b'), mid, (v) => `${n0(v)} %`);
+  box.querySelector('.mid small').textContent = sub;
+  setHtml(box.querySelector('.dlegend'), parts.filter((p) => p.v > 0.05 || p.always).map((p) => `<div><i style="background:${p.color}"></i><span title="${esc(p.label)}">${esc(p.label)}</span><em>${n1(p.v)} %</em></div>`).join(''));
+}
+
+// Heatmap Wochentag × Tageszeit
+const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+const PARTS = ['0–6 Uhr', '6–12 Uhr', '12–18 Uhr', '18–24 Uhr'];
+function heatmap(box, grid, fmt) {
+  if (!box) return '';
+  const flat = grid.flat().filter((v) => v != null), max = Math.max(1e-9, ...flat);
+  const lvl = (v) => (v == null || v <= 0 ? 0 : Math.max(1, Math.ceil((v / max) * 4)));
+  let k = 0;
+  box.innerHTML = `<div class="heat" role="img"><span></span>${DAYS.map((d) => `<span class="d">${d}</span>`).join('')}
+    ${grid.map((row, r) => `<span>${PARTS[r]}</span>${row.map((v, c) => `<i style="background:var(--heat-${lvl(v)});--k:${k++}" data-tip="${esc(`${DAYS[c]} · ${PARTS[r]}: ${v == null ? 'keine Daten' : fmt(v)}`)}"></i>`).join('')}`).join('')}</div>`;
+  let best = null;
+  grid.forEach((row, r) => row.forEach((v, c) => { if (v != null && (!best || v > best.v)) best = { v, r, c }; }));
+  box.firstElementChild.setAttribute('aria-label', best ? `Am meisten Last: ${DAYS[best.c]} ${PARTS[best.r]} mit ${fmt(best.v)}` : 'Noch keine Daten');
+  return best;
+}
+// schwebender Tooltip für alles mit data-tip
+document.addEventListener('pointerover', (e) => {
+  const t = e.target.closest?.('[data-tip]'), f = $('#ftip');
+  if (!t) { f.classList.add('hidden'); return; }
+  const r = t.getBoundingClientRect();
+  f.textContent = t.dataset.tip; f.style.left = `${r.left + r.width / 2}px`; f.style.top = `${r.top - 8}px`; f.classList.remove('hidden');
+});
+
+/* ------------------------------------------------------------------ Bausteine */
+function setSlot(name, html) {
+  const el = document.querySelector(`#page [data-slot="${name}"]`);
+  if (el && el._h !== html) { el.innerHTML = html; el._h = html; }
+}
+const btn = (act, label, d, cls = '') => `<button class="btn xs ${cls}" data-act="${act}" ${Object.entries(d).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')}>${esc(label)}</button>`;
+
+function containerBtns(c, opts = {}) {
+  if (!c) return '';
+  const d = { id: c.id, name: c.name || '' };
+  let h = '';
+  if (S.snap?.actions_enabled && !c.self) {
+    if (c.state === 'running') {
+      h += c.nano_cpus ? btn('c:unlimit', `Limit ${n1(c.nano_cpus / 1e9)} Kerne aufheben`, d, 'on') : btn('c:limit', 'CPU begrenzen', d);
+      h += c.mem_limit_cfg > 0 ? btn('c:memunlimit', `RAM-Limit ${fmtB(c.mem_limit_cfg)} aufheben`, d, 'on')
+        : btn('c:memlimit', 'RAM begrenzen', { ...d, mem: c.mem || 0 });
+      h += btn('c:pause', 'Pausieren', d) + btn('c:restart', 'Neustart', d) + btn('c:stop', 'Stoppen', d, 'danger');
+    } else if (c.state === 'paused') h += btn('c:unpause', 'Fortsetzen', d);
+    else h += btn('c:start', 'Starten', d);
+  }
+  if (opts.logs !== false) h += btn('c:logs', 'Logs', d);
+  return h;
+}
+// Muss zur Liste PROTECTED in main.py passen: diese Dienste lassen sich nur drosseln, nicht beenden
+const PROTECTED = new Set(['init', 'systemd', 'emhttpd', 'shfs', 'dockerd', 'containerd', 'nginx', 'php-fpm', 'sshd', 'unraidd',
+  'mdrecoveryd', 'udevd', 'rsyslogd', 'libvirtd', 'smbd', 'nmbd', 'kthreadd', 'containerd-shim-runc-v2']);
+function procBtns(p, { kill = true } = {}) {
+  if (!S.snap?.actions_enabled || !p || !p.pid || p.kthread || p.self) return '';
+  const name = p.name || p.proc || '';
+  const d = { pid: p.pid, ctime: p.ctime ?? '', name };
+  let h = p.nice >= 19 ? btn('p:unthrottle', 'Priorität normal', d, 'on') : btn('p:throttle', 'Drosseln', d);
+  if (!PROTECTED.has(name)) h += btn('p:term', 'Beenden', d) + (kill ? btn('p:kill', 'Kill', d, 'danger') : '');
+  return h;
+}
+function webuiLink(c) {
+  if (!c.webui || c.state !== 'running') return '';
+  const url = c.webui.replace('[IP]', location.hostname).replace(/\[PORT:(\d+)\]/, '$1');
+  if (!/^https?:\/\//.test(url)) return '';
+  return `<a class="btn xs" href="${esc(url)}" target="_blank" rel="noopener">WebUI</a>`;
+}
+function insightHtml(i, idx) {
+  const key = 'ins:' + i.title;
+  const chips = [];
+  if (i.group_name) chips.push(tag(i.group_name, 'acc'));
+  if (i.cpu) chips.push(tag(`${n1(i.cpu)} % CPU · ${n1(i.cpu_cores)} Kerne`));
+  if (i.power_w) chips.push(tag(`≈ ${n1(i.power_w)} W`));
+  let prog = '';
+  if (i.progress != null) {
+    prog = `<div class="prog">${bar(i.progress, 'accent')}<span class="num">${n1(i.progress)} %</span><b class="num">${i.eta_s ? 'noch ca. ' + fmtDur(i.eta_s) : 'Restzeit wird berechnet…'}</b></div>`;
+  }
+  let acts = '';
+  if (i.container && !i.container.self) acts += containerBtns({ ...i.container, name: i.group_name }, { logs: true });
+  if (i.pid && i.group_kind !== 'kernel' && !(i.container && i.container.self))
+    acts += procBtns({ pid: i.pid, ctime: i.ctime, name: i.proc, nice: 0 }, { kill: false }).replace('>Drosseln<', `>${esc(i.proc)} drosseln<`).replace('>Beenden<', `>${esc(i.proc)} beenden<`);
+  if (i.link) acts += `<button class="btn xs" data-go="${esc(i.link)}">Details</button>`;
+  return `<div class="insight">${sevHtml(i.severity)}
+    <div class="head"><b>${esc(i.title)}</b>${chips.join('')}</div>
+    <div class="detail">${esc(i.detail)}</div>${prog}
+    ${i.tip ? `<details data-key="${esc(key)}" ${S.open.has(key) ? 'open' : ''}><summary>Was kann ich tun?</summary><p>${esc(i.tip)}</p></details>` : ''}
+    ${acts ? `<div class="acts">${acts}</div>` : ''}</div>`;
+}
+document.addEventListener('toggle', (e) => {
+  const k = e.target.dataset?.key; if (!k) return;
+  if (e.target.open) S.open.add(k); else S.open.delete(k);
+}, true);
+
+function groupTable(groups, { limit = 14, showActions = true } = {}) {
+  if (!groups.length) return '<div class="empty">Keine Daten</div>';
+  const pw = groups.some((g) => g.power_w != null);
+  let h = `<div class="tbl-wrap"><table><thead><tr><th>Verbraucher</th><th>CPU</th><th class="r">RAM</th><th class="r">Lesen</th><th class="r">Schreiben</th><th class="r">Netz ↓/↑</th>${pw ? '<th class="r">Strom*</th>' : ''}<th>Warum?</th>${showActions ? '<th></th>' : ''}</tr></thead><tbody>`;
+  for (const g of groups.slice(0, limit)) {
+    const open = S.open.has('g:' + g.key);
+    const why = (g.explanations || []).map((e) => e.title).slice(0, 2).join(' · ');
+    h += `<tr class="click" data-toggle="g:${esc(g.key)}">
+      <td><div class="name">${avatar(g.name, g.icon)}<span class="t"><b>${esc(g.name)}</b></span>${tag(KIND[g.kind] || g.kind)}${g.gpu ? tag('GPU', 'info') : ''}</div></td>
+      <td><div class="cell-bar">${bar(g.cpu * 1.0, lvl(g.cpu, 15, 40))}<span class="num small" style="min-width:92px">${n1(g.cpu)} % · ${n1(g.cpu_cores)} K</span></div></td>
+      <td class="r">${fmtB(g.mem)}</td><td class="r">${g.read_bps > 1024 ? fmtRate(g.read_bps) : '–'}</td><td class="r">${g.write_bps > 1024 ? fmtRate(g.write_bps) : '–'}</td>
+      <td class="r small">${g.net_rx_bps != null ? fmtBits(g.net_rx_bps) + ' / ' + fmtBits(g.net_tx_bps) : '–'}</td>
+      ${pw ? `<td class="r">${g.power_w != null ? '≈ ' + n1(g.power_w) + ' W' : '–'}</td>` : ''}
+      <td class="small muted">${esc(why)}</td>
+      ${showActions ? `<td><div class="btns">${g.container ? containerBtns({ ...g.container, name: g.name }, { logs: false }) : ''}</div></td>` : ''}</tr>`;
+    if (open) {
+      const ps = g.procs || [];
+      h += ps.length ? ps.map((p) => `<tr class="sub"><td colspan="2"><div class="name"><span class="mono">${p.pid}</span><b>${esc(p.name)}</b></div><div class="cmd" title="${esc(p.cmd)}">${esc(p.cmd)}</div></td>
+        <td class="r">${fmtB(p.mem)}</td><td class="r">${fmtRate(p.read_bps)}</td><td class="r">${fmtRate(p.write_bps)}</td>
+        <td class="r small">${n1(p.cpu)} % (1 Kern = 100)</td>${pw ? '<td></td>' : ''}<td class="small">${p.eta && p.eta.progress != null ? `${esc(p.eta.file)} · ${n1(p.eta.progress)} %${p.eta.eta_s ? ' · noch ' + fmtDur(p.eta.eta_s) : ''}` : ''}</td>
+        ${showActions ? `<td><div class="btns">${procBtns(p)}</div></td>` : ''}</tr>`).join('')
+        : `<tr class="sub"><td colspan="9" class="muted">Keine Prozessdetails (Zuordnung über Docker-Statistik).</td></tr>`;
+    }
+  }
+  h += '</tbody></table></div>';
+  if (pw) h += '<div class="muted small" style="margin-top:6px">* Strom geschätzt: zusätzlicher CPU-Paket-Verbrauch über der Grundlast, verteilt nach CPU-Anteil.</div>';
+  return h;
+}
+
+/* ------------------------------------------------------------------ Seiten */
+const PAGES = {};
+
+PAGES.overview = {
+  title: 'Übersicht',
+  sub: 'Was dein Server gerade tut – und warum.',
+  mount: () => `<div class="grid g12 mb" data-slot="tiles"></div>
+    <div class="grid g12 mb">
+      <div class="panel s4"><div class="panel-h">Zustand ${info('Gesundheits-Score aus Platten, Temperaturen, Parität und Containern. Wird alle 5 Minuten neu berechnet.')}<span class="right" data-slot="gtag"></span></div>
+        <div data-slot="gauge"></div><div class="status-list" data-slot="status"></div></div>
+      <div class="panel s8"><div class="panel-h">Letzte 24 Stunden <span class="note" data-slot="hbnote"></span><span class="right">${seg('hbm', [['cpu', 'CPU'], ['pw', 'Strom']], S.hbMetric)}</span></div>
+        <div data-slot="hb"><div class="empty">lade Verlauf…</div></div></div>
+    </div>
+    <div class="panel mb"><div class="panel-h">Was passiert gerade – und warum? <span class="note" data-slot="inote"></span></div><div class="insights cols" data-slot="insights"></div></div>
+    <div class="grid g12 mb">
+      <div class="panel s5"><div class="panel-h">Wer zieht gerade CPU? ${info('Anteile an der gesamten CPU-Leistung. Der graue Rest ist frei.')}</div><div data-slot="donut"></div></div>
+      <div class="panel s7"><div class="panel-h">Last nach Tageszeit ${info('Durchschnittliche CPU-Last der letzten 7 Tage – zeigt, wann Plex, Backups, Mover & Co. laufen.')}<span class="heat-legend" aria-hidden="true">wenig ${[0, 1, 2, 3, 4].map((l) => `<i style="background:var(--heat-${l})"></i>`).join('')} viel</span></div>
+        <div data-slot="heat"><div class="empty">lade Verlauf…</div></div><div class="muted small" data-slot="heatnote" style="margin-top:12px"></div></div>
+    </div>
+    <div class="panel mb"><div class="panel-h">Live <span class="note">letzte 10 Minuten</span><span class="right">${seg('live', [['cpu', 'CPU'], ['pw', 'Strom'], ['net', 'Netzwerk']], S.live)}</span></div>
+      <canvas class="chart tall" id="ch-o-live"></canvas><div data-slot="livelegend"></div></div>
+    <div class="panel"><div class="panel-h">Wer verbraucht gerade was? <span class="note">Zeile anklicken → Prozesse, Restzeit & Eingriffe</span>
+      <span class="right">${seg('scope', [['all', 'Alle'], ['container', 'Docker'], ['vm', 'VMs'], ['system', 'System']], S.scope)}</span></div><div data-slot="consumers"></div></div>`,
+  init() { this.loadHist(); S.timer = setInterval(() => this.loadHist(), 300000); },
+  async loadHist() {
+    try {
+      const [d1, d7] = await Promise.all([api('/api/history?keys=cpu,pkg_w,ups_w&range=86400'), api('/api/history?keys=cpu&range=604800')]);
+      if (S.page !== 'overview') return;
+      S.h24 = d1; this.drawHours();
+      const acc = Array.from({ length: 4 }, () => Array.from({ length: 7 }, () => [0, 0]));
+      for (const [ts, v] of d7.series.cpu || []) { const d = new Date(ts * 1000), c = (d.getDay() + 6) % 7, r = Math.floor(d.getHours() / 6); acc[r][c][0] += v; acc[r][c][1]++; }
+      const grid = acc.map((row) => row.map(([sum, n]) => (n ? sum / n : null)));
+      const best = heatmap($('#page [data-slot="heat"]'), grid, (v) => `Ø ${n0(v)} % CPU`);
+      setSlot('heatnote', best ? `Am meisten los: <b>${DAYS[best.c]}, ${PARTS[best.r]}</b> mit Ø ${n0(best.v)} % CPU.` : 'Noch keine Daten – füllt sich in den nächsten Tagen.');
+    } catch (e) { console.error(e); }
+  },
+  drawHours() {
+    const d = S.h24; if (!d) return;
+    const pw = S.hbMetric === 'pw', ups = (d.series.ups_w || []).length > 0;
+    const key = pw ? (ups ? 'ups_w' : 'pkg_w') : 'cpu';
+    const h0 = Math.floor(now() / 3600) * 3600 - 23 * 3600;
+    const hrs = Array.from({ length: 24 }, () => ({ s: 0, n: 0, mx: 0, c: 0, cn: 0 }));
+    for (const [ts, v, mx] of d.series[key] || []) { const i = Math.floor((ts - h0) / 3600); if (i >= 0 && i < 24) { hrs[i].s += v; hrs[i].n++; hrs[i].mx = Math.max(hrs[i].mx, mx); } }
+    for (const [ts, v] of d.series.cpu || []) { const i = Math.floor((ts - h0) / 3600); if (i >= 0 && i < 24) { hrs[i].c += v; hrs[i].cn++; } }
+    const price = S.snap?.price_kwh || 0.3, unit = pw ? ' W' : ' %';
+    const hh = (t) => new Date(t * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    const cols = hrs.map((h, i) => {
+      const t = h0 + i * 3600, v = h.n ? h.s / h.n : null;
+      const rows = v == null ? [['Daten', 'keine']] : pw
+        ? [['Ø Leistung', n0(v) + ' W'], ['Spitze', n0(h.mx) + ' W'], ['Energie', n1(v / 1000, 2) + ' kWh'], ['Kosten', money((v / 1000) * price)]]
+        : [['Ø CPU', n0(v) + ' %'], ['Spitze', n0(h.mx) + ' %']];
+      return { v, label: i % 3 === 0 || i === 23 ? (i === 23 ? 'jetzt' : new Date(t * 1000).getHours().toString().padStart(2, '0')) : '',
+        aria: `${hh(t)}: ${v == null ? 'keine Daten' : n0(v) + unit}`,
+        tip: `<p><span>${hh(t)} – ${hh(t + 3600)}</span>${i === 23 ? '<em class="tag" style="background:rgba(255,255,255,.2);color:inherit">läuft</em>' : ''}</p><dl>${rows.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl>` };
+    });
+    const vals = cols.map((c) => c.v).filter((v) => v != null);
+    const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+    const max = pw ? niceMax(Math.max(10, ...vals) * 1.08) : Math.min(100, niceMax(Math.max(10, ...vals) * 1.08));
+    hbars($('#page [data-slot="hb"]'), cols, { max, avg, avgLabel: `Ø ${n0(avg)}${unit}`, fmtAxis: (v) => n0(v) + (pw ? ' W' : ' %') });
+    const tot = pw && vals.length ? vals.reduce((a, b) => a + b, 0) / 1000 : null;
+    setSlot('hbnote', pw ? (tot != null ? `${n1(tot, 1)} kWh · ${money(tot * price)} in 24 h${ups ? '' : ' (nur CPU)'}` : '') : (avg != null ? `Ø ${n0(avg)} % CPU-Last` : ''));
+  },
+  update(s) {
+    const cpu = s.cpu, mem = s.mem, sens = s.sensors, pw = s.power, inet = s.internet, sec = s.security || {}, b = S.buf;
+    const t = sens.cpu_temp, crit = sens.cpu_crit || 100;
+    const old = b.length > 40 ? b.slice(0, 15) : null, avgOld = (k) => (old ? old.reduce((a, x) => a + (x[k] || 0), 0) / old.length : null);
+    const sample = (k, n) => { if (!b.length) return Array(n).fill(0); const st = Math.max(1, Math.floor(b.length / n)); const out = []; for (let i = n - 1; i >= 0; i--) { const sl = b.slice(Math.max(0, b.length - (i + 1) * st), b.length - i * st); out.push(sl.length ? sl.reduce((a, x) => a + (x[k] || 0), 0) / sl.length : 0); } return out; };
+    const watts = pw.ups?.watts ?? pw.cpu_package, wkey = pw.ups?.watts != null ? 'ups' : 'pkg';
+    const rxM = s.net.rx_bps * 8 / 1e6, big = rxM >= 1000;
+    const vs = 'im Vergleich zu vor ~10 Minuten';
+    tiles('tiles', [
+      { id: 'cpu', tone: 'sky', label: 'CPU-Auslastung', tip: `Anteil der gesamten CPU (${cpu.threads} Threads). Temperatur: heißester Sensor.`, value: cpu.total, fmt: n0, unit: '%',
+        sub: `${delta(old ? cpu.total - avgOld('cpu') : null, ' Pkt', vs)}${t != null ? `<span>${n0(t)} °C</span>` : ''}${cpu.throttling ? `<span class="tag crit">drosselt</span>` : ''}`,
+        alarm: cpu.throttling || (t != null && t >= crit - 3), viz: { type: 'spark', values: sample('cpu', 8) }, more: 'Kerne & Temperatur', go: 'cpu' },
+      { id: 'mem', tone: 'mint', label: 'Arbeitsspeicher', tip: 'Belegter RAM inkl. Docker. ZFS-ARC zählt als frei, weil er bei Bedarf schrumpft.', value: mem.percent, fmt: n0, unit: '%',
+        sub: `<span>${fmtB(mem.used)} von ${fmtB(mem.total)}</span>`, alarm: mem.percent >= 90, viz: { type: 'ring', value: mem.percent }, more: 'Prozesse', go: 'processes' },
+      { id: 'pw', tone: 'lemon', label: 'Stromverbrauch', tip: pw.ups?.watts != null ? 'Gesamtverbrauch laut USV.' : 'Nur der Prozessor (Intel RAPL). Gesamtverbrauch gibt es mit einer USV.', value: watts, fmt: n0, unit: ' W',
+        sub: `${delta(old && watts != null ? watts - avgOld(wkey) : null, ' W', vs)}<span>${watts != null ? money((watts * 24) / 1000 * (s.price_kwh || 0.3)) + '/Tag' : 'keine Messung'}</span>`,
+        viz: { type: 'bars', values: sample(wkey, 5) }, more: 'Strom & Sensoren', go: 'power' },
+      { id: 'net', tone: 'coral', label: 'Netzwerk ↓', tip: 'Empfangen über alle echten Netzwerkkarten. Darunter: gesendet.', value: big ? rxM / 1000 : rxM, fmt: big ? (v) => n1(v, 2) : (v) => (v < 10 ? n1(v) : n0(v)), unit: big ? ' Gbit/s' : ' Mbit/s',
+        sub: `<span>↑ ${fmtBits(s.net.tx_bps)}</span>`, viz: { type: 'eq', values: [...Array(Math.max(0, 10 - b.length)).fill(0), ...b.slice(-10).map((x) => x.rx || 0)] }, more: 'Netzwerk & Internet', go: 'network' },
+    ]);
+
+    gauge($('#page [data-slot="gauge"]'), sec.health_score, 'ov');
+    setSlot('gtag', scoreTag(sec.health_score));
+    const ur = s.disks.unraid, p = ur?.parity, off = inet.online === false;
+    const nc = (sec.findings || []).filter((f) => f.severity === 'crit' && f.category === 'security').length, nw = (sec.findings || []).filter((f) => f.severity === 'warn' && f.category === 'security').length;
+    const row = (go, icon, cls, name, small, em) => `<a href="#${go}"><span class="ic ${cls}">${ico(icon)}</span><span>${name}<small>${small}</small></span><em>${em}</em></a>`;
+    setSlot('status', [
+      row('cpu', 'temp', cpu.throttling || (t != null && t >= crit - 3) ? 'crit' : t >= 85 ? 'warn' : 'ok', 'CPU-Temperatur', cpu.throttling ? 'drosselt gerade – Leistung geht verloren' : t != null ? `Grenze ${n0(crit)} °C` : 'kein Sensor', t != null ? `${n0(t)} °C` : '–'),
+      row('network', 'globe', off ? 'crit' : inet.online ? 'ok' : '', 'Internet', off ? 'nicht erreichbar' : inet.online ? `online · ${n1(inet.loss_pct ?? 0)} % Verlust` : 'wird geprüft', inet.latency_ms != null ? `${n0(inet.latency_ms)} ms` : '–'),
+      ur ? (p.active ? row('storage', 'storage', 'warn', esc(p.label), p.eta_s ? `noch ca. ${fmtDur(p.eta_s)}` : 'läuft', `${n0(p.pct)} %`)
+        : row('storage', 'storage', ur.num_disabled || ur.num_missing ? 'crit' : 'ok', 'Array', ur.array_state === 'STARTED' ? 'gestartet' : esc(ur.array_state || ''), ur.num_disabled || ur.num_missing ? 'Problem' : 'OK')) : '',
+      row('security', 'security', nc ? 'crit' : nw ? 'warn' : 'ok', 'Sicherheit', `${nc} kritisch · ${nw} Warnungen`, sec.score != null ? `${sec.score}/100` : '…'),
+    ].join(''));
+
+    setSlot('insights', (s.insights || []).map(insightHtml).join('') || '<div class="empty">Alles ruhig – nichts Auffälliges.</div>');
+    const ins = s.insights || [], ic = ins.filter((i) => i.severity === 'crit').length;
+    setSlot('inote', ins.length ? `${ins.length} Erklärungen${ic ? ` · ${ic} kritisch` : ''}` : '');
+
+    const gs = s.groups.filter((g) => g.cpu > 0).sort((a, c) => c.cpu - a.cpu), top = gs.slice(0, 4);
+    const rest = Math.max(0, cpu.total - top.reduce((a, g) => a + g.cpu, 0));
+    donut($('#page [data-slot="donut"]'), [...top.map((g, i) => ({ label: g.name, v: g.cpu, color: PAL[i] })), { label: 'Sonstige', v: rest, color: PAL[4] }], cpu.total, 'CPU gesamt');
+
+    const L = S.live;
+    const live = chart('ch-o-live', L === 'cpu' ? { max: 100, span: 600, fmt: (v) => n0(v) } : L === 'pw' ? { span: 600, fmt: (v) => n0(v) + ' W' } : { span: 600, fmt: (v) => fmtBits(v).replace('/s', '') });
+    const ser = L === 'cpu' ? [{ label: 'CPU %', color: COL.cpu, data: b.map((x) => [x.t, x.cpu]), fill: true }, { label: 'IO-Wait %', color: COL.io, data: b.map((x) => [x.t, x.iowait]) }, { label: 'Temp °C', color: COL.temp, data: b.map((x) => [x.t, x.temp]) }]
+      : L === 'pw' ? [{ label: 'CPU-Paket', color: COL.pkg, data: b.map((x) => [x.t, x.pkg]), fill: true }, { label: 'Gesamt (USV)', color: COL.ups, data: b.map((x) => [x.t, x.ups]) }]
+        : [{ label: 'Empfangen', color: COL.rx, data: b.map((x) => [x.t, x.rx]), fill: true }, { label: 'Gesendet', color: COL.tx, data: b.map((x) => [x.t, x.tx]) }];
+    live?.set(ser);
+    setSlot('livelegend', legend(ser.filter((x) => x.data.some((p) => p[1] != null)).map((x) => [x.label, x.color])));
+
+    const sc = S.scope, kinds = { container: ['container'], vm: ['vm'], system: ['system', 'kernel', 'host'] }[sc];
+    setSlot('consumers', groupTable(s.groups.filter((g) => (kinds ? kinds.includes(g.kind) : true) && (g.cpu >= 0.05 || g.read_bps + g.write_bps > 1e5 || (kinds && g.kind !== 'kernel')))));
+  },
+};
+
+PAGES.cpu = {
+  title: 'CPU & Temperatur',
+  sub: 'Jeder Kern, sein Takt und wie heiß er ist.',
+  mount: () => `<div class="panel mb" data-slot="head"></div>
+    <div class="grid g2 mb"><div class="panel"><h2>Kerne</h2><div class="cores" data-slot="cores"></div></div>
+      <div class="panel"><h2>Verlauf (10 min)</h2><canvas class="chart tall" id="ch-c-cpu"></canvas>${legend([['CPU %', COL.cpu], ['IO-Wait %', COL.io], ['Temp °C', COL.temp]])}
+      <canvas class="chart" id="ch-c-pw" style="margin-top:12px"></canvas>${legend([['CPU-Paket W', COL.pkg]])}</div></div>
+    <div class="panel"><h2>CPU-Verbraucher</h2><div data-slot="top"></div></div>`,
+  update(s) {
+    const c = s.cpu, t = s.sensors.cpu_temp, crit = s.sensors.cpu_crit || 100;
+    setSlot('head', `<div class="panel-h">${esc(s.host.cpu_model || 'CPU')}</div><div class="stat-row">
+      <div class="stat"><div class="l">Auslastung</div><div class="v ${c.total >= 90 ? 'crit' : c.total >= 70 ? 'warn' : ''}">${n1(c.total)} %</div></div>
+      <div class="stat"><div class="l">Temperatur</div><div class="v ${t >= crit - 3 ? 'crit' : t >= 85 ? 'warn' : ''}">${t != null ? n0(t) + ' °C' : '–'}</div></div>
+      <div class="stat"><div class="l">Takt Ø / max</div><div class="v">${n0(c.mhz_avg)} / ${n0(c.mhz_max)} MHz</div></div>
+      <div class="stat"><div class="l">CPU-Paket</div><div class="v">${s.power.cpu_package != null ? n1(s.power.cpu_package) + ' W' : '–'}</div></div>
+      <div class="stat"><div class="l">Benutzer / System</div><div class="v">${n1(c.user)} / ${n1(c.system)} %</div></div>
+      <div class="stat"><div class="l">IO-Wait</div><div class="v ${c.iowait >= 20 ? 'warn' : ''}">${n1(c.iowait)} %</div></div>
+      <div class="stat"><div class="l">Load 1/5/15</div><div class="v">${c.load ? c.load.map((x) => n1(x)).join(' / ') : '–'}</div></div>
+      <div class="stat"><div class="l">Kerne / Threads</div><div class="v">${c.cores_phys} / ${c.threads}</div></div>
+      <div class="stat"><div class="l">Thermische Drosselung</div><div class="v ${c.throttling ? 'crit' : c.throttle_total ? 'warn' : 'ok'}">${c.throttling ? 'JETZT' : c.throttle_total ? n0(c.throttle_total) + '×' : 'keine'}</div></div>
+      </div>${c.throttling || (t && t >= crit - 3) ? `<div class="insight">${sevHtml('crit')}<div class="head"><b>Die CPU erreicht ${n0(t)} °C und drosselt sich.</b></div><div class="detail">Bei ${n0(crit)} °C (TjMax) senkt die CPU den Takt. Dauerhaft so heiß ist nicht schädlich, kostet aber Leistung und Strom. Häufige Ursachen: unbegrenzte Power-Limits im BIOS (beim i9-12900K oft 241 W), schwacher Kühler oder Dauerlast durch Transcoding/Konvertierung.</div></div>` : ''}`);
+    setSlot('cores', c.cores.map((k) => {
+      const ty = k.type ? `${k.type}-Core` : 'Kern';
+      const meta = `<div class="meta">${k.temp != null ? `<span class="${tcls(k.temp, 80, crit - 3)}">${n0(k.temp)} °C</span>` : ''} ${k.cpus[0].mhz ? '· ' + n1(k.cpus[0].mhz / 1000, 2) + ' GHz' : ''}</div>`;
+      if (k.cpus.length >= 2) {
+        const [a, b2] = k.cpus;
+        return `<div class="core-row"><div class="lbl">CPU ${a.n} (${ty}) - HT ${b2.n}</div>${pct(a.pct)}${bar(a.pct)}${pct(b2.pct)}${bar(b2.pct)}${meta}</div>`;
+      }
+      const a = k.cpus[0];
+      return `<div class="core-row single"><div class="lbl">CPU ${a.n} (${ty})</div>${pct(a.pct)}${bar(a.pct)}${meta}</div>`;
+    }).join(''));
+    const b = S.buf;
+    chart('ch-c-cpu', { max: 100, span: 600 })?.set([{ label: 'CPU %', color: COL.cpu, data: b.map((x) => [x.t, x.cpu]), fill: true },
+      { label: 'IO-Wait %', color: COL.io, data: b.map((x) => [x.t, x.iowait]) }, { label: 'Temp °C', color: COL.temp, data: b.map((x) => [x.t, x.temp]) }]);
+    chart('ch-c-pw', { span: 600, fmt: (v) => n0(v) + ' W' })?.set([{ label: 'CPU-Paket', color: COL.pkg, data: b.map((x) => [x.t, x.pkg]), fill: true }]);
+    setSlot('top', groupTable(s.groups.filter((g) => g.cpu >= 0.05), { limit: 20 }));
+  },
+};
+
+PAGES.services = {
+  title: 'Dienste & Docker',
+  sub: 'Container, VMs und Unraid-Dienste – mit Eingriffsmöglichkeit.',
+  mount: () => `<div class="panel mb"><div class="panel-h">Docker-Container <span class="right muted small" data-slot="csum"></span></div><div data-slot="containers"></div></div>
+    <div class="grid g2"><div class="panel"><h2>Virtuelle Maschinen</h2><div data-slot="vms"></div></div>
+    <div class="panel"><h2>Unraid-Dienste, Kernel & Host-Prozesse</h2><div data-slot="sys"></div></div></div>`,
+  update(s) {
+    const cs = s.containers || [];
+    if (s.docker_error) { setSlot('containers', `<div class="empty">${esc(s.docker_error)}</div>`); }
+    else {
+      const thr = s.cpu.threads || 1, now_ = now();
+      let h = `<div class="tbl-wrap"><table><thead><tr><th></th><th>Container</th><th>CPU</th><th class="r">RAM</th><th class="r">Netz ↓ / ↑</th><th class="r">Disk L / S</th><th class="r">Läuft seit</th><th>Hinweise</th><th>Aktionen</th></tr></thead><tbody>`;
+      for (const c of cs) {
+        const run = c.state === 'running';
+        const hints = [];
+        if (c.health) hints.push(tag(c.health, c.health === 'healthy' ? 'ok' : c.health === 'unhealthy' ? 'crit' : 'warn'));
+        if (c.nano_cpus) hints.push(tag(`max ${n1(c.nano_cpus / 1e9)} Kerne`, 'acc'));
+        if (c.cpuset) hints.push(tag(`Pinning ${c.cpuset}`));
+        if (c.privileged) hints.push(tag('privileged', 'warn'));
+        if (c.docker_sock && !c.self) hints.push(tag('docker.sock', 'warn'));
+        if (c.network_mode === 'host') hints.push(tag('Host-Netz'));
+        if (c.devices?.some((d) => d && (d.includes('dri') || d.includes('nvidia')))) hints.push(tag('GPU', 'info'));
+        if (c.restart_count >= 3) hints.push(tag(`${c.restart_count} Neustarts`, 'warn'));
+        if (c.oom_killed) hints.push(tag('OOM', 'crit'));
+        if (c.image_created && now_ - c.image_created > 365 * 86400) hints.push(tag(`Image ${Math.round((now_ - c.image_created) / 86400)} T alt`, 'warn'));
+        if (c.self) hints.push(tag('dieses Tool', 'info'));
+        const memPct = c.mem_limit ? (c.mem / c.mem_limit) * 100 : 0;
+        h += `<tr><td><span class="dot ${esc(c.state)}" title="${esc(c.status)}"></span></td>
+          <td><div class="name">${avatar(c.name, c.icon)}<div style="min-width:0"><b>${esc(c.name)}</b><div class="muted small t">${esc(c.image)}</div></div></div></td>
+          <td>${run ? `<div class="cell-bar">${bar(c.cpu, lvl(c.cpu, 15, 40))}<span class="num small" style="min-width:90px">${n1(c.cpu)} % · ${n1((c.cpu * thr) / 100)} K</span></div>` : `<span class="muted">${esc(c.status)}</span>`}</td>
+          <td class="r">${run ? fmtB(c.mem) + (c.mem_limit_cfg ? ` <span class="muted small">/ ${fmtB(c.mem_limit_cfg)}</span>` : '') : '–'}${memPct > 80 && c.mem_limit_cfg ? ' ⚠️' : ''}</td>
+          <td class="r small">${run && c.network_mode !== 'host' ? fmtBits(c.net_rx_bps) + ' / ' + fmtBits(c.net_tx_bps) : run ? '<span class="muted">Host-Netz</span>' : '–'}</td>
+          <td class="r small">${run ? fmtRate(c.blk_r_bps) + ' / ' + fmtRate(c.blk_w_bps) : '–'}</td>
+          <td class="r small">${run && c.started_at ? fmtDur(now_ - c.started_at) : '–'}</td>
+          <td>${hints.join(' ')}</td><td><div class="btns">${webuiLink(c)}${containerBtns(c)}</div></td></tr>`;
+      }
+      h += '</tbody></table></div>';
+      setSlot('containers', cs.length ? h : '<div class="empty">Keine Container gefunden</div>');
+      const r = cs.filter((c) => c.state === 'running').length;
+      setSlot('csum', `${r} laufen · ${cs.length - r} gestoppt · CPU-Werte in % der gesamten CPU (K = Kerne)`);
+    }
+    setSlot('vms', groupTable(s.groups.filter((g) => g.kind === 'vm'), { limit: 20 }).replace('Keine Daten', 'Keine laufenden VMs'));
+    setSlot('sys', groupTable(s.groups.filter((g) => ['system', 'kernel', 'host'].includes(g.kind) && (g.cpu >= 0.05 || g.read_bps + g.write_bps > 1e5)), { limit: 25 }));
+  },
+};
+
+PAGES.processes = {
+  title: 'Prozesse',
+  sub: 'Alles, was gerade läuft. 100 % CPU = ein voller Kern.',
+  mount: () => `<div class="panel"><div class="panel-h">Prozesse <span class="right"><input type="text" id="proc-q" placeholder="Suchen (Name, Befehl, Container)…" value="${esc(S.procQ)}" style="width:280px">
+    <button class="btn small ${S.allProcs ? 'on' : ''}" id="proc-all">${S.allProcs ? 'Alle (live: Top 80)' : 'Alle laden'}</button></span></div>
+    <div class="muted small" style="margin-bottom:8px">CPU: 100 % = ein voller Kern. „Drosseln“ setzt niedrigste CPU- und Festplatten-Priorität (der Prozess läuft weiter, bremst aber nichts mehr aus).</div>
+    <div data-slot="procs"></div></div>`,
+  init() {
+    $('#proc-q').addEventListener('input', (e) => { S.procQ = e.target.value; PAGES.processes.update(S.snap); });
+    $('#proc-all').addEventListener('click', async () => {
+      if (S.allProcs) { S.allProcs = null; } else { S.allProcs = await api('/api/processes'); }
+      render();
+    });
+  },
+  update(s) {
+    const q = S.procQ.toLowerCase();
+    let ps = S.allProcs || s.procs;
+    if (q) ps = ps.filter((p) => (p.name + ' ' + p.cmd + ' ' + (p.group_name || '')).toLowerCase().includes(q));
+    const now_ = now();
+    let h = `<div class="tbl-wrap"><table><thead><tr><th class="r">PID</th><th>Prozess</th><th>Gehört zu</th><th class="r">CPU</th><th class="r">RAM</th><th class="r">Lesen</th><th class="r">Schreiben</th><th class="r">Nice</th><th class="r">Läuft seit</th><th>Fortschritt</th><th></th></tr></thead><tbody>`;
+    for (const p of ps.slice(0, 300)) {
+      const e = p.eta;
+      h += `<tr><td class="r mono">${p.pid}</td><td><b>${esc(p.name)}</b><div class="cmd" title="${esc(p.cmd)}">${esc(p.cmd)}</div></td>
+        <td class="small">${esc(p.group_name || '')}</td><td class="r"><span class="pct ${lvl(p.cpu, 50, 100)}" style="width:auto">${n1(p.cpu)} %</span></td>
+        <td class="r">${fmtB(p.mem)}</td><td class="r small">${p.read_bps ? fmtRate(p.read_bps) : '–'}</td><td class="r small">${p.write_bps ? fmtRate(p.write_bps) : '–'}</td>
+        <td class="r">${p.nice ?? ''}</td><td class="r small">${p.ctime ? fmtDur(now_ - p.ctime) : ''}</td>
+        <td class="small">${e && e.progress != null ? `${n1(e.progress)} %${e.eta_s ? ' · noch ' + fmtDur(e.eta_s) : ''}<div class="muted ell" title="${esc(e.file)}">${esc(e.file)}</div>` : e?.gpu ? tag('nutzt GPU', 'info') : ''}</td>
+        <td><div class="btns">${procBtns(p)}</div></td></tr>`;
+    }
+    h += '</tbody></table></div>';
+    setSlot('procs', ps.length ? h + `<div class="muted small" style="margin-top:6px">${ps.length} von ${s.nprocs} Prozessen</div>` : '<div class="empty">Nichts gefunden</div>');
+  },
+};
+
+PAGES.network = {
+  title: 'Netzwerk & Internet',
+  sub: 'Schnittstellen, Verbindungen, offene Ports und die Leitung nach draußen.',
+  mount: () => `<div class="grid g2 mb"><div class="panel"><div class="panel-h">Internet <span class="right"><button class="btn small" data-act="net:speedtest">Speedtest starten</button></span></div><div data-slot="inet"></div></div>
+    <div class="panel"><h2>Datenverkehr (10 min)</h2><canvas class="chart tall" id="ch-n-net"></canvas>${legend([['Empfangen', COL.rx], ['Gesendet', COL.tx]])}</div></div>
+    <div class="panel mb"><h2>Schnittstellen</h2><div data-slot="ifaces"></div></div>
+    <div class="grid g2"><div class="panel"><h2>Wer ist verbunden / was erzeugt Traffic?</h2><div data-slot="clients"></div></div>
+    <div class="panel"><h2>Offene Ports (lauschende Dienste)</h2><div data-slot="ports"></div></div></div>`,
+  update(s) {
+    const i = s.internet, st = i.speedtest;
+    setSlot('inet', `<div class="stat-row">
+      <div class="stat"><div class="l">Status</div><div class="v ${i.online === false ? 'crit' : i.online ? 'ok' : ''}">${i.online === false ? 'OFFLINE' : i.online ? 'Online' : '…'}</div></div>
+      <div class="stat"><div class="l">Latenz</div><div class="v">${i.latency_ms != null ? n1(i.latency_ms) + ' ms' : '–'}</div></div>
+      <div class="stat"><div class="l">Paketverlust</div><div class="v ${(i.loss_pct || 0) > 2 ? 'warn' : ''}">${i.loss_pct != null ? n1(i.loss_pct) + ' %' : '–'}</div></div>
+      <div class="stat"><div class="l">DNS</div><div class="v">${i.dns_ms != null ? n1(i.dns_ms) + ' ms' : '–'}</div></div>
+      <div class="stat"><div class="l">Router</div><div class="v">${i.gateway ? (i.gateway.ms != null ? n1(i.gateway.ms) + ' ms' : 'keine Antwort') : '–'}</div></div></div>
+      <div class="kv"><div>Öffentliche IP</div><div class="mono">${esc(i.public_ip || '–')}</div><div>Router</div><div class="mono">${esc(i.gateway?.ip || '–')}</div>
+      ${(i.targets || []).map((t) => `<div>Ping ${esc(t.host)}</div><div>${t.ok ? n1(t.ms) + ' ms' : '<span class="t-crit">keine Antwort</span>'} <span class="muted small">(${t.loss_pct} % Verlust)</span></div>`).join('')}
+      <div>Speedtest</div><div>${st?.running ? 'läuft…' : st?.error ? `<span class="t-crit">${esc(st.error)}</span>` : st ? `↓ <b>${n1(st.down_mbps)}</b> Mbit/s · ↑ <b>${n1(st.up_mbps)}</b> Mbit/s · ${n1(st.latency_ms)} ms <span class="muted small">(${ago(st.ts)})</span>` : '<span class="muted">noch nicht ausgeführt</span>'}</div>
+      <div>Ausfälle</div><div>${(i.outages || []).length ? i.outages.slice(0, 5).map((o) => `${fmtTime(o.start)} (${fmtDur(o.dur_s)})`).join('<br>') : '<span class="muted">keine seit Start</span>'}</div></div>`);
+    const b = S.buf;
+    chart('ch-n-net', { span: 600, fmt: (v) => fmtBits(v).replace('/s', '') })?.set([{ label: '↓', color: COL.rx, data: b.map((x) => [x.t, x.rx]), fill: true }, { label: '↑', color: COL.tx, data: b.map((x) => [x.t, x.tx]) }]);
+    const ifs = s.net.ifaces.filter((x) => !x.virtual || x.rx_bps + x.tx_bps > 1e5);
+    setSlot('ifaces', `<div class="tbl-wrap"><table><thead><tr><th>Name</th><th>IP</th><th class="r">Leitung</th><th class="r">Empfangen</th><th class="r">Gesendet</th><th>Auslastung</th><th class="r">Gesamt ↓ / ↑</th><th class="r">Fehler / Drops</th></tr></thead><tbody>
+      ${ifs.map((x) => `<tr><td><span class="dot ${x.up ? 'ok' : 'crit'}"></span> <b>${esc(x.name)}</b>${x.virtual ? ' ' + tag('virtuell') : ''}</td><td class="mono">${esc(x.ips.join(', '))}</td>
+        <td class="r">${x.speed_mbps ? (x.speed_mbps >= 1000 ? n1(x.speed_mbps / 1000) + ' Gbit' : x.speed_mbps + ' Mbit') : '–'}</td>
+        <td class="r">${fmtBits(x.rx_bps)}</td><td class="r">${fmtBits(x.tx_bps)}</td>
+        <td>${x.util_pct != null ? `<div class="cell-bar">${bar(x.util_pct)}<span class="num small">${n0(x.util_pct)} %</span></div>` : '<span class="muted small">–</span>'}</td>
+        <td class="r small">${fmtD(x.rx_total)} / ${fmtD(x.tx_total)}</td><td class="r ${x.errors ? 't-warn' : ''}">${x.errors} / ${x.drops}</td></tr>`).join('')}</tbody></table></div>`);
+    const cn = s.net.connections || {};
+    const nets = s.groups.filter((g) => (g.net_rx_bps || 0) + (g.net_tx_bps || 0) > 2000).sort((a, b2) => b2.net_rx_bps + b2.net_tx_bps - a.net_rx_bps - a.net_tx_bps);
+    setSlot('clients', `<div class="kv mb">
+      <div>SMB-Clients</div><div>${(cn.smb_clients || []).map((c) => `<span class="mono">${esc(c.ip)}</span>`).join(', ') || '<span class="muted">keine</span>'}</div>
+      <div>NFS-Clients</div><div>${(cn.nfs_clients || []).map((c) => `<span class="mono">${esc(c.ip)}</span>`).join(', ') || '<span class="muted">keine</span>'}</div>
+      <div>SSH-Sitzungen</div><div>${(cn.ssh_sessions || []).map((ip) => `<span class="mono">${esc(ip)}</span>`).join(', ') || '<span class="muted">keine</span>'}</div>
+      <div>Verbindungen</div><div>${cn.established ?? '–'} aktiv (Host-Netz)</div>
+      <div>Top-Gegenstellen</div><div>${(cn.top_remote || []).slice(0, 8).map((r) => `<span class="mono">${esc(r.ip)}</span> <span class="muted small">(${r.conns})</span>`).join(', ') || '–'}</div></div>
+      <h2 class="panel-h">Netzwerk je Container</h2>${nets.length ? `<table><tbody>${nets.slice(0, 10).map((g) => `<tr><td><div class="name">${avatar(g.name, g.icon)}<b>${esc(g.name)}</b></div></td><td class="r">↓ ${fmtBits(g.net_rx_bps)}</td><td class="r">↑ ${fmtBits(g.net_tx_bps)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted small">Kein nennenswerter Container-Traffic (Container im Host-Netz sind hier nicht einzeln messbar).</div>'}`);
+    const ls = (cn.listen || []).filter((l) => !l.ip.startsWith('127.') && l.ip !== '::1');
+    setSlot('ports', ls.length ? `<div class="tbl-wrap"><table><thead><tr><th class="r">Port</th><th>Proto</th><th>Adresse</th><th>Prozess</th></tr></thead><tbody>
+      ${ls.map((l) => `<tr><td class="r mono">${l.port}</td><td>${l.proto}</td><td class="mono small">${esc(l.ip)}${['0.0.0.0', '::'].includes(l.ip) ? ' ' + tag('alle Schnittstellen') : ''}</td><td>${esc(l.proc || '?')}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="empty">${esc(cn.error || 'Keine Daten (Container braucht --network=host)')}</div>`);
+  },
+};
+
+PAGES.storage = {
+  title: 'Speicher & Array',
+  sub: 'Platten, Parität und wer gerade liest oder schreibt.',
+  mount: () => `<div data-slot="parity"></div><div class="panel mb"><h2>Platten</h2><div data-slot="disks"></div></div><div class="panel"><h2>Festplatten-Aktivität (live)</h2><div data-slot="io"></div></div>`,
+  update(s) {
+    const ur = s.disks.unraid, io = s.disks.io || [];
+    const iom = Object.fromEntries(io.map((d) => [d.name, d]));
+    if (!ur) {
+      setSlot('parity', `<div class="panel mb"><div class="empty">Unraid-Status nicht verfügbar – Pfad <code>/var/local/emhttp</code> → <code>/host/emhttp</code> (nur lesend) im Template mounten.</div></div>`);
+      setSlot('disks', '<div class="empty">–</div>');
+    } else {
+      const p = ur.parity;
+      setSlot('parity', `<div class="panel mb"><div class="panel-h">Array: ${esc(ur.array_state === 'STARTED' ? 'gestartet' : ur.array_state)} <span class="right muted small">Unraid ${esc(ur.version || '')}</span></div>
+        ${p.active ? `<b>${esc(p.label)}${p.paused ? ' (pausiert)' : ''}</b><div class="prog">${bar(p.pct, 'accent')}<span class="num">${n1(p.pct, 2)} %</span><b>${p.eta_s ? 'noch ca. ' + fmtDur(p.eta_s) : ''}</b></div>
+          <div class="muted small" style="margin-top:6px">${p.speed_bps ? 'Geschwindigkeit ' + fmtRate(p.speed_bps) + ' · ' : ''}Fehler bisher: ${p.errors ?? 0} · Zugriffe aufs Array sind währenddessen langsamer.</div>`
+          : `<div class="kv"><div>Letzte Paritätsprüfung</div><div>${p.last_check_ts ? fmtTime(p.last_check_ts) + ' (' + ago(p.last_check_ts) + ')' : 'unbekannt'} · ${p.last_errors ? `<span class="t-warn">${p.last_errors} Fehler</span>` : '0 Fehler'}</div>
+          <div>Deaktiviert / ungültig / fehlend</div><div>${ur.num_disabled} / ${ur.num_invalid} / ${ur.num_missing}</div></div>`}</div>`);
+      setSlot('disks', `<div class="tbl-wrap"><table><thead><tr><th>Platte</th><th>Modell / Seriennr.</th><th>Typ</th><th class="r">Temp</th><th>Status</th><th class="r">Fehler</th><th>Belegt</th><th class="r">Lesen / Schreiben</th></tr></thead><tbody>
+        ${ur.devices.map((d) => {
+          const used = d.size ? ((d.size - d.free) / d.size) * 100 : null, x = iom[d.device] || {};
+          const lim = d.rotational ? 50 : 65;
+          return `<tr><td><span class="dot ${d.status === 'DISK_OK' ? 'ok' : 'crit'}"></span> <b>${esc(d.name)}</b> <span class="muted small">${esc(d.device || '')}</span></td>
+            <td class="small mono">${esc(d.id || '–')}</td><td>${esc(d.type || '')}${d.fs ? ' <span class="muted small">' + esc(d.fs) + '</span>' : ''}</td>
+            <td class="r ${tcls(d.temp, lim, lim + 6)}">${d.spun_down ? '<span class="muted">schläft</span>' : d.temp != null ? n0(d.temp) + ' °C' : '–'}</td>
+            <td class="small">${esc((d.status || '').replace('DISK_', ''))}</td><td class="r ${d.errors ? 't-crit' : ''}">${d.errors}</td>
+            <td>${used != null ? `<div class="cell-bar">${bar(used, lvl(used, 80, 92))}<span class="small num">${fmtD(d.size - d.free)} / ${fmtD(d.size)}</span></div>` : '–'}</td>
+            <td class="r small">${x.read_bps != null ? fmtRate(x.read_bps) + ' / ' + fmtRate(x.write_bps) : '–'}</td></tr>`;
+        }).join('')}</tbody></table></div>`);
+    }
+    setSlot('io', io.length ? `<div class="tbl-wrap"><table><thead><tr><th>Gerät</th><th class="r">Lesen</th><th class="r">Schreiben</th><th>Auslastung</th></tr></thead><tbody>
+      ${io.map((d) => `<tr><td><b>${esc(d.label || d.name)}</b> <span class="muted small">${esc(d.label ? d.name : '')}</span></td><td class="r">${fmtRate(d.read_bps)}</td><td class="r">${fmtRate(d.write_bps)}</td>
+      <td>${d.util != null ? `<div class="cell-bar">${bar(d.util)}<span class="small num">${n0(d.util)} %</span></div>` : '–'}</td></tr>`).join('')}</tbody></table></div>
+      <div class="muted small" style="margin-top:6px">Wer liest/schreibt? → Übersicht bzw. Prozesse (Spalten Lesen/Schreiben).</div>` : '<div class="empty">Keine Daten</div>');
+  },
+};
+
+/* ------------------------------------------------------------------ Strompreis (ElCom) */
+const CUR = () => S.snap?.currency || '€';
+const money = (v, d = 2) => `${n1(v, d)} ${CUR()}`;
+const TARIFF = {
+  st: null, timer: null, open: false,
+  async load() { try { this.st = await api('/api/tariff'); } catch (e) { this.st = { error: e.message }; } this.render(); },
+  render() {
+    const box = $('#page [data-slot="tariff"]'); if (!box) return;
+    const t = this.st || {}, m = t.municipality, c = t.current, nx = t.next, rp = (v) => `${n1(v, 2)} Rp.`;
+    const searchBox = `<div class="t-search"><input type="text" id="t-q" placeholder="Gemeinde oder PLZ, z. B. 8001 oder Zürich" autocomplete="off" aria-label="Gemeinde oder Postleitzahl suchen">
+      <div class="t-hits" id="t-hits" role="listbox"></div></div>`;
+    let h;
+    if (t.active) {
+      const parts = [['Energie', c.energy, 'var(--c1)'], ['Netznutzung', c.gridusage, 'var(--c3)'], ['Abgaben', c.charge, 'var(--c4)'], ['Netzzuschlag', c.aidfee, 'var(--c5)']].filter((p) => p[1] != null);
+      const diff = nx ? ((t.next_rp_incl - t.rp_incl) / t.rp_incl) * 100 : null;
+      h = `<div class="t-grid">
+        <div><p class="t-big">${n1(t.rp_incl, 2)}<small> Rp./kWh</small></p>
+          <div class="muted small">inkl. ${n1(t.vat)} % MWST · Tarif ${t.year} · ${rp(c.total)} ohne MWST</div>
+          <div class="t-where"><b>${esc(m.name)}</b> (${esc(m.canton)}) · ${esc(c.operator_name)}</div>
+          ${nx ? `<div class="t-next">${ico(diff <= 0 ? 'ok' : 'up')} Ab 1.1.${nx.year}: <b>${n1(t.next_rp_incl, 2)} Rp./kWh</b> <span class="delta ${diff <= 0 ? 'good' : 'bad'}">${diff > 0 ? '+' : '−'}${n1(Math.abs(diff))} %</span> – wird automatisch übernommen.</div>` : ''}
+        </div>
+        <div><div class="t-stack" role="img" aria-label="Zusammensetzung des Preises">${parts.map(([l, v, col]) => `<i style="flex:${v};background:${col}" title="${l}: ${rp(v)}"></i>`).join('')}</div>
+          <div class="dlegend t-legend">${parts.map(([l, v, col]) => `<div><i style="background:${col}"></i><span>${l}</span><em>${rp(v)}</em></div>`).join('')}</div>
+          <div class="muted small" style="margin-top:6px">Beträge ohne MWST, Quelle: ElCom (strompreis.elcom.admin.ch)</div></div>
+      </div>
+      <div class="t-ctrl">
+        <label>Verbrauchsprofil <select id="t-cat">${Object.entries(t.categories).map(([k, v]) => `<option value="${k}" ${k === t.category ? 'selected' : ''} title="${esc(v)}">${k} – ${esc(v.split('–')[0].trim())}</option>`).join('')}</select></label>
+        ${t.operators.length > 1 ? `<label>Netzbetreiber <select id="t-op">${t.operators.map((o) => `<option value="${esc(o.id)}" ${o.id === t.operator ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></label>` : ''}
+        <button class="btn small" id="t-change" type="button">Gemeinde ändern</button>
+        <button class="btn small ghost" id="t-manual" type="button">Festen Preis verwenden</button>
+      </div>
+      ${t.operators.length > 1 ? '<div class="muted small" style="margin-top:8px">In dieser Gemeinde gibt es mehrere Netzbetreiber – wähle deinen (steht auf der Stromrechnung).</div>' : ''}
+      ${this.open ? searchBox : ''}`;
+    } else {
+      h = `<p style="margin:0 0 4px">Gerechnet wird mit einem festen Preis von <b>${n1(t.manual_price ?? S.snap?.price_kwh ?? 0.3, 2)} ${esc(t.currency || CUR())}/kWh</b> – <a href="#settings">ändern</a>.</p>
+        <p class="muted small" style="margin:0 0 12px">In der Schweiz holt NAS Pulse den Tarif deiner Gemeinde automatisch aus den offenen Daten der ElCom – inklusive MWST, und zum Jahreswechsel kommt der neue Tarif von selbst.</p>
+        ${m ? `<div class="muted small mb">Gewählt: ${esc(m.name)} (${esc(m.canton)}) – noch kein Tarif geladen.</div>` : ''}${searchBox}`;
+    }
+    if (t.error) h += `<div class="t-err">${sevHtml('warn', true)} ${esc(t.error)}${t.active ? ' – der zuletzt geladene Tarif gilt weiter.' : ''}</div>`;
+    box.innerHTML = h;
+    setSlot('ttag', t.active ? tag('automatisch · ElCom', 'ok') : tag('fester Wert', 'info'));
+    if (this.open || !t.active) $('#t-q')?.focus({ preventScroll: true });
+  },
+  async search(q) {
+    const hits = $('#t-hits'); if (!hits) return;
+    if (q.trim().length < 2) { hits.innerHTML = ''; return; }
+    hits.innerHTML = '<div class="muted small">suche…</div>';
+    try {
+      const r = await api(`/api/tariff/search?q=${encodeURIComponent(q.trim())}`);
+      if ($('#t-q')?.value !== q) return;
+      hits.innerHTML = r.length ? r.map((m) => `<button type="button" role="option" data-tmuni="${m.id}"><b>${esc(m.name)}</b> <span class="muted">${esc(m.canton)} · ${esc(m.plz.join(', '))}${m.plz.length >= 3 ? ' …' : ''}</span></button>`).join('')
+        : '<div class="muted small">Keine Gemeinde gefunden. Tipp: Postleitzahl eingeben.</div>';
+    } catch (e) { hits.innerHTML = `<div class="t-err">${esc(e.message)}</div>`; }
+  },
+  async set(body, msg) {
+    const box = $('#page [data-slot="tariff"]');
+    box?.classList.add('busy');
+    try {
+      this.st = await api('/api/tariff', { method: 'POST', body: { category: this.st?.category || 'H4', ...body } });
+      if (S.snap) { S.snap.price_kwh = this.st.price_kwh; S.snap.currency = this.st.currency; }
+      this.open = false; this.render();
+      if (S.snap) PAGES[S.page].update(S.snap);
+      toast(msg || (this.st.active ? `Strompreis: ${n1(this.st.rp_incl, 2)} Rp./kWh (${this.st.municipality.name})` : 'Fester Preis aktiv'));
+    } catch (e) { toast(e.message, true); } finally { box?.classList.remove('busy'); }
+  },
+  bind(root) {
+    if (this.bound) return; // #page bleibt bestehen – Handler nur einmal anhängen
+    this.bound = true;
+    root.addEventListener('input', (e) => { if (e.target.id === 't-q') { clearTimeout(this.timer); this.timer = setTimeout(() => this.search(e.target.value), 250); } });
+    root.addEventListener('keydown', (e) => { if (e.target.id === 't-q' && e.key === 'Enter') { e.preventDefault(); $('#t-hits [data-tmuni]')?.click(); } });
+    root.addEventListener('change', (e) => {
+      const m = this.st?.municipality; if (!m) return;
+      if (e.target.id === 't-cat') this.set({ municipality_id: m.id, category: e.target.value });
+      if (e.target.id === 't-op') this.set({ municipality_id: m.id, operator: e.target.value });
+    });
+    root.addEventListener('click', (e) => {
+      const hit = e.target.closest('[data-tmuni]');
+      if (hit) { this.set({ municipality_id: +hit.dataset.tmuni }); return; }
+      if (e.target.closest('#t-change')) { this.open = !this.open; this.render(); }
+      if (e.target.closest('#t-manual')) this.set({ municipality_id: null });
+    });
+  },
+};
+
+/* ------------------------------------------------------------------ Einstellungen */
+const SETTINGS = {
+  st: null,
+  fields(group) { return (this.st?.fields || []).filter((f) => f.group === group); },
+  show(v, f) { if (v == null) return ''; if (Array.isArray(v)) return v.join(', '); if (f.type === 'float') return String(+(+v).toFixed(4)); return String(v); },
+  shown(v, f) {
+    if (f.type === 'bool') return v ? 'an' : 'aus';
+    if (f.type === 'select') return (f.options.find((o) => o[0] === v) || [, v])[1];
+    const s = this.show(v, f); return s === '' ? 'leer' : (f.secret && s.length > 24 ? s.slice(0, 22) + '…' : s);
+  },
+  field(f) {
+    const id = `sf-${f.key}`;
+    let inp;
+    if (f.type === 'bool') {
+      inp = `<span class="switch"><input type="checkbox" role="switch" id="${id}" name="${f.key}" ${f.value ? 'checked' : ''} ${f.locked ? 'disabled' : ''}><i></i></span>`;
+    } else if (f.type === 'select') {
+      inp = `<select id="${id}" name="${f.key}">${f.options.map((o) => `<option value="${esc(o[0])}" ${o[0] === f.value ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>`;
+    } else {
+      const num = f.type === 'float' || f.type === 'int';
+      inp = `<input type="text" id="${id}" name="${f.key}" value="${esc(this.show(f.value, f))}" ${num ? 'inputmode="decimal"' : ''} autocomplete="off" spellcheck="false" ${f.type === 'url' ? 'placeholder="https://…"' : ''}>${f.unit ? `<span class="unit">${esc(f.unit)}</span>` : ''}`;
+    }
+    const meta = [];
+    if (f.help) meta.push(esc(f.help));
+    if (f.locked) meta.push(`<b>${esc(f.locked)}</b>`);
+    else if (f.custom) meta.push(`Template: ${esc(this.shown(f.container, f))} <button type="button" class="linkbtn" data-reset="${f.key}">zurücksetzen</button>`);
+    return `<div class="sf ${f.type === 'bool' ? 'sf-bool' : ''} ${f.type === 'url' || f.type === 'list' ? 'sf-wide' : ''}">
+      <label class="sf-l" for="${id}">${esc(f.label)}${f.custom ? ' <span class="sf-tag">angepasst</span>' : ''}</label>
+      <div class="sf-in">${inp}</div>${meta.length ? `<div class="sf-h">${meta.join(' · ')}</div>` : ''}<div class="sf-err" data-err="${f.key}"></div></div>`;
+  },
+  form(group, extra = '') {
+    const fs = this.fields(group), onlyBool = fs.every((f) => f.type === 'bool');
+    return `<form class="sform" data-group="${group}" novalidate><div class="sf-grid">${fs.map((f) => this.field(f)).join('')}</div>
+      ${onlyBool && !extra ? '' : `<div class="sf-actions">${onlyBool ? '' : '<button class="btn small primary" type="submit" disabled>Speichern</button>'}${extra}<span class="sf-msg muted small" aria-live="polite"></span></div>`}</form>`;
+  },
+  renderGroup(group) {
+    const box = $(`#page [data-slot="sg-${group}"]`); if (!box || !this.st) return;
+    box.innerHTML = group === 'notify' ? this.form('notify', '<button class="btn small" type="button" data-ntest>Testnachricht senden</button>') : this.form(group);
+  },
+  renderPw() {
+    const box = $('#page [data-slot="sg-pw"]'); if (!box || !this.st) return;
+    const src = { ui: 'in NAS Pulse festgelegt', env: 'aus dem Unraid-Template (NP_PASSWORD)', generated: 'automatisch erzeugt – bitte ändern' }[this.st.password_source];
+    box.innerHTML = this.st.demo ? '<div class="empty">Im Demo-Modus nicht verfügbar.</div>' : `<form class="pwform" novalidate>
+      <div class="muted small mb">Aktuelles Passwort: ${esc(src)}</div>
+      <div class="sf-grid"><div class="sf"><label class="sf-l" for="pw-cur">Aktuelles Passwort</label><div class="sf-in"><input type="password" id="pw-cur" autocomplete="current-password"></div></div>
+      <div class="sf"><label class="sf-l" for="pw-new">Neues Passwort</label><div class="sf-in"><input type="password" id="pw-new" autocomplete="new-password" minlength="8"></div><div class="sf-h">mindestens 8 Zeichen</div></div>
+      <div class="sf"><label class="sf-l" for="pw-rep">Neues Passwort wiederholen</label><div class="sf-in"><input type="password" id="pw-rep" autocomplete="new-password"></div></div></div>
+      <div class="sf-actions"><button class="btn small primary" type="submit">Passwort ändern</button><span class="sf-msg small" aria-live="polite"></span></div>
+      <div class="muted small" style="margin-top:10px">Passwort vergessen? Auf dem Server <code>/mnt/user/appdata/nas-pulse/password.json</code> löschen und den Container neu starten – dann gilt wieder das Passwort aus dem Template.</div></form>`;
+  },
+  renderAll() {
+    ['strom', 'notify', 'actions', 'alerts', 'history', 'internet', 'ups'].forEach((g) => this.renderGroup(g));
+    this.renderPw();
+    setSlot('sg-container', `<div class="kv"><div>Port</div><div>${esc(this.st.container.port)}</div><div>Datenordner im Container</div><div>${esc(this.st.container.data_dir)}</div></div>
+      <div class="muted small" style="margin-top:10px">Port, Ordner und Zugriffe auf den Server (Docker, Sensoren, Protokolle) werden im Unraid-Template eingestellt. Alles andere hier gilt sofort und bleibt auch nach Updates erhalten.</div>`);
+  },
+  async load() {
+    try { this.st = await api('/api/settings'); this.renderAll(); }
+    catch (e) { setSlot('sg-strom', `<div class="t-err">${esc(e.message)}</div>`); }
+  },
+  dirty(form) {
+    const btn = form.querySelector('button[type=submit]'); if (!btn || !form.dataset.group) return;
+    const changed = this.fields(form.dataset.group).some((f) => { const el = form.elements[f.key]; return el && f.type !== 'bool' && el.value.trim() !== this.show(f.value, f); });
+    btn.disabled = !changed;
+    if (changed) form.querySelector('.sf-msg').textContent = 'Nicht gespeichert';
+    else form.querySelector('.sf-msg').textContent = '';
+  },
+  async save(group, changes) {
+    const form = $(`#page .sform[data-group="${group}"]`);
+    form?.classList.add('busy');
+    try {
+      const r = await api('/api/settings', { method: 'POST', body: { changes } });
+      const errs = r.errors || {};
+      this.st = r;
+      if (group === 'strom' || 'price_kwh' in changes) TARIFF.load();
+      const keep = {}; // fehlerhafte Eingaben stehen lassen, damit man sie korrigieren kann
+      if (form) Object.keys(errs).forEach((k) => { if (form.elements[k]) keep[k] = form.elements[k].value; });
+      this.renderGroup(group);
+      const nf = $(`#page .sform[data-group="${group}"]`);
+      Object.entries(errs).forEach(([k, msg]) => { if (keep[k] != null && nf.elements[k]) nf.elements[k].value = keep[k]; const el = nf.querySelector(`[data-err="${k}"]`); if (el) el.textContent = msg; });
+      if (Object.keys(errs).length) { this.dirty(nf); toast('Nicht alles gespeichert – bitte Eingaben prüfen', true); }
+      else toast('Gespeichert – gilt ab sofort');
+    } catch (e) { toast(e.message, true); } finally { form?.classList.remove('busy'); }
+  },
+  bind(root) {
+    if (this.bound) return;
+    this.bound = true;
+    root.addEventListener('input', (e) => { const f = e.target.closest('.sform'); if (f) { const er = f.querySelector(`[data-err="${e.target.name}"]`); if (er) er.textContent = ''; this.dirty(f); } });
+    root.addEventListener('change', (e) => {
+      const f = e.target.closest('.sform'); if (!f) return;
+      if (e.target.type === 'checkbox') this.save(f.dataset.group, { [e.target.name]: e.target.checked });
+      else if (e.target.tagName === 'SELECT') this.save(f.dataset.group, { [e.target.name]: e.target.value });
+    });
+    root.addEventListener('submit', async (e) => {
+      const f = e.target.closest('.sform, .pwform'); if (!f) return;
+      e.preventDefault();
+      if (f.classList.contains('pwform')) return this.changePw(f);
+      const changes = {};
+      this.fields(f.dataset.group).forEach((fd) => { const el = f.elements[fd.key]; if (el && fd.type !== 'bool' && fd.type !== 'select' && el.value.trim() !== this.show(fd.value, fd)) changes[fd.key] = el.value.trim(); });
+      if (Object.keys(changes).length) this.save(f.dataset.group, changes);
+    });
+    root.addEventListener('click', async (e) => {
+      const r = e.target.closest('[data-reset]');
+      if (r) { const f = r.closest('.sform'); this.save(f.dataset.group, { [r.dataset.reset]: null }); return; }
+      const t = e.target.closest('[data-ntest]');
+      if (t) {
+        const f = t.closest('.sform'), msg = f.querySelector('.sf-msg');
+        t.disabled = true; msg.textContent = 'sende…';
+        try { await api('/api/settings/notify-test', { method: 'POST', body: { url: f.elements.notify_url.value.trim() } }); msg.textContent = ''; toast('Testnachricht gesendet – ist sie angekommen?'); }
+        catch (er) { msg.textContent = ''; toast(er.message, true); } finally { t.disabled = false; }
+      }
+    });
+  },
+  async changePw(f) {
+    const cur = f.querySelector('#pw-cur').value, nw = f.querySelector('#pw-new').value, rep = f.querySelector('#pw-rep').value, msg = f.querySelector('.sf-msg');
+    msg.className = 'sf-msg small bad-t';
+    if (nw.length < 8) { msg.textContent = 'Das neue Passwort braucht mindestens 8 Zeichen.'; return; }
+    if (nw !== rep) { msg.textContent = 'Die beiden neuen Passwörter sind nicht gleich.'; return; }
+    msg.textContent = '';
+    try {
+      await api('/api/settings/password', { method: 'POST', body: { current: cur, new: nw } });
+      toast('Passwort geändert. Andere Geräte müssen sich neu anmelden.');
+      this.st.password_source = 'ui'; this.renderPw();
+    } catch (e) { msg.textContent = e.message; }
+  },
+};
+
+PAGES.settings = {
+  title: 'Einstellungen',
+  sub: 'Alles, was sonst im Unraid-Template steht – hier geändert gilt es sofort.',
+  mount: () => `<div class="panel mb"><div class="panel-h">Strompreis ${info('Schweiz: Tarif deiner Gemeinde automatisch von der ElCom. Sonst gilt der feste Preis.')}<span class="right" data-slot="ttag"></span></div>
+      <div data-slot="tariff" class="t-box"><div class="empty">lade…</div></div><div class="sdiv"></div><div data-slot="sg-strom"></div></div>
+    <div class="grid g2 mb"><div class="panel"><h2>Benachrichtigungen</h2><div class="muted small mb">Bei Warnungen (Temperatur, Ausfall, Sicherheit) eine Nachricht aufs Handy.</div><div data-slot="sg-notify"><div class="empty">lade…</div></div></div>
+      <div class="panel"><h2>Eingriffe</h2><div data-slot="sg-actions"><div class="empty">lade…</div></div></div></div>
+    <div class="panel mb"><h2>Warnschwellen</h2><div data-slot="sg-alerts"><div class="empty">lade…</div></div></div>
+    <div class="grid g2 mb"><div class="panel"><h2>Verlauf &amp; Aktualisierung</h2><div data-slot="sg-history"><div class="empty">lade…</div></div></div>
+      <div class="panel"><h2>Internet-Prüfung</h2><div data-slot="sg-internet"><div class="empty">lade…</div></div></div></div>
+    <div class="grid g2 mb"><div class="panel"><h2>Anmeldung</h2><div data-slot="sg-pw"><div class="empty">lade…</div></div></div>
+      <div class="panel"><h2>USV</h2><div data-slot="sg-ups"><div class="empty">lade…</div></div></div></div>
+    <div class="panel"><h2>Nur im Unraid-Template</h2><div data-slot="sg-container"></div></div>`,
+  init() { TARIFF.open = false; TARIFF.bind($('#page')); SETTINGS.bind($('#page')); TARIFF.load(); SETTINGS.load(); },
+  update() {},
+};
+
+PAGES.power = {
+  title: 'Strom & Sensoren',
+  sub: 'Verbrauch, Kosten, Temperaturen und Lüfter.',
+  mount: () => `<div class="grid kpis" data-slot="pkpi"></div>
+    <div class="panel mb"><div class="panel-h">Strompreis ${info('Grundlage für alle Kosten in NAS Pulse. Schweiz: offizieller Tarif deiner Gemeinde von der ElCom.')}<span class="right" data-slot="ttag"></span></div><div data-slot="tariff" class="t-box"><div class="empty">lade…</div></div></div>
+    <div class="grid g2 mb"><div class="panel"><h2>Strom (10 min)</h2><canvas class="chart tall" id="ch-p-pw"></canvas>${legend([['CPU-Paket W', COL.pkg], ['Gesamt (USV) W', COL.ups]])}<div data-slot="zones"></div></div>
+    <div class="panel"><h2>Wer verbraucht wie viel Strom? (geschätzt)</h2><div data-slot="pgroups"></div></div></div>
+    <div class="panel mb"><h2>Temperaturen</h2><div data-slot="temps"></div></div>
+    <div class="grid g2"><div class="panel"><h2>Lüfter</h2><div data-slot="fans"></div></div><div class="panel"><h2>Grafik (GPU / iGPU)</h2><div data-slot="gpus"></div></div></div>`,
+  init() { TARIFF.open = false; TARIFF.bind($('#page')); TARIFF.load(); },
+  update(s) {
+    const pw = s.power, ups = pw.ups, price = s.price_kwh || 0.3;
+    const total = ups?.watts;
+    const k = [];
+    k.push(`<div class="kpi"><div class="lbl">Gesamtverbrauch</div><div class="val">${total != null ? n0(total) + '<small> W</small>' : '–'}</div><div class="sub">${total != null ? 'gemessen von der USV' : 'nur mit USV (apcupsd/NUT) messbar'}</div></div>`);
+    if (total != null) {
+      k.push(`<div class="kpi"><div class="lbl">Kosten / Tag</div><div class="val">${n1((total * 24) / 1000 * price, 2)}<small> ${CUR()}</small></div><div class="sub">${n1((total * 24) / 1000, 2)} kWh · ${money(price, 3)}/kWh</div></div>`);
+      k.push(`<div class="kpi"><div class="lbl">Kosten / Jahr</div><div class="val">${n0((total * 24 * 365) / 1000 * price)}<small> ${CUR()}</small></div><div class="sub">bei gleichbleibender Last</div></div>`);
+    }
+    k.push(`<div class="kpi"><div class="lbl">CPU-Paket</div><div class="val">${pw.cpu_package != null ? n1(pw.cpu_package) + '<small> W</small>' : '–'}</div><div class="sub">${pw.cpu_package != null ? 'Grundlast ' + n1(pw.baseline) + ' W' : pw.rapl_available ? 'RAPL nicht lesbar' : 'RAPL nicht verfügbar'}</div></div>`);
+    if (ups) k.push(`<div class="kpi ${ups.status && !/ONLINE|OL/.test(ups.status) ? 'crit' : ''}"><div class="lbl">USV ${esc(ups.model || '')}</div><div class="val">${n0(ups.battery_pct)}<small> %</small></div><div class="sub">${esc(ups.status || '')} · ${n0(ups.runtime_min)} min Laufzeit · Last ${n0(ups.load_pct)} %</div></div>`);
+    setSlot('pkpi', k.join(''));
+    const b = S.buf;
+    chart('ch-p-pw', { span: 600, fmt: (v) => n0(v) + ' W' })?.set([{ label: 'CPU-Paket', color: COL.pkg, data: b.map((x) => [x.t, x.pkg]), fill: true }, { label: 'Gesamt', color: COL.ups, data: b.map((x) => [x.t, x.ups]) }]);
+    setSlot('zones', pw.zones?.length ? `<div class="kv" style="margin-top:10px">${pw.zones.map((z) => `<div>RAPL ${esc(z.name)}</div><div>${n1(z.watts)} W</div>`).join('')}</div>` : '');
+    const gs = s.groups.filter((g) => (g.power_w || 0) >= 0.1).sort((a, b2) => b2.power_w - a.power_w);
+    const maxw = Math.max(1, ...gs.map((g) => g.power_w));
+    setSlot('pgroups', gs.length ? `<table><tbody>${gs.slice(0, 14).map((g) => `<tr><td><div class="name">${avatar(g.name, g.icon)}<b class="t">${esc(g.name)}</b></div></td>
+      <td style="width:45%">${bar((g.power_w / maxw) * 100, 'accent')}</td><td class="r">≈ ${n1(g.power_w)} W</td><td class="r small muted">${money((g.power_w * 24) / 1000 * price)}/Tag</td></tr>`).join('')}</tbody></table>
+      <div class="muted small" style="margin-top:8px">Schätzung: Verbrauch des CPU-Pakets über der Grundlast (${n1(pw.baseline)} W), verteilt nach CPU-Anteil. Platten, Mainboard und Netzteil-Verluste sind nicht enthalten.</div>`
+      : `<div class="empty">${pw.cpu_package == null ? 'Ohne RAPL-Messung (Intel/AMD) keine Schätzung möglich.' : 'Kaum Last über der Grundlast.'}</div>`);
+    const chips = s.sensors.chips || [];
+    setSlot('temps', chips.length ? chips.map((c) => `<div class="panel-h" style="margin-top:6px">${esc(c.chip)} <span class="muted small" style="text-transform:none">${esc({ cpu: 'Prozessor', nvme: 'NVMe-SSD', disk: 'Festplatte', board: 'Mainboard', gpu: 'Grafik', chipset: 'Chipsatz' }[c.kind] || '')}</span></div>
+      <div class="sensor-grid mb">${c.temps.map((t) => { const cr = t.crit || (c.kind === 'cpu' ? 100 : 85); return `<div class="sensor"><div class="l" title="${esc(t.label)}">${esc(t.label)}</div><div class="v ${tcls(t.temp, cr - 15, cr - 3)}">${n1(t.temp)} °C</div></div>`; }).join('')}</div>`).join('')
+      : '<div class="empty">Keine Temperatursensoren gefunden. Tipp: Plugin „Dynamix System Temperature“ installieren, damit die Sensor-Treiber geladen werden.</div>');
+    const fans = s.sensors.fans || [];
+    setSlot('fans', fans.length ? `<div class="sensor-grid">${fans.map((f) => `<div class="sensor"><div class="l">${esc(f.label)} <span class="muted">${esc(f.chip)}</span></div><div class="v ${f.rpm === 0 ? 'muted' : ''}">${f.rpm ? n0(f.rpm) + ' U/min' : 'steht'}</div></div>`).join('')}</div>` : '<div class="empty">Keine Lüftersensoren gefunden.</div>');
+    const gp = s.gpus || [];
+    setSlot('gpus', gp.length ? gp.map((g) => `<div class="mb"><b>${esc(g.name)}</b><div class="cell-bar" style="margin:6px 0">${bar(g.util || 0)}<span class="num small">${g.util != null ? n0(g.util) + ' %' : '–'}${g.util_is_estimate ? ' (aus Takt geschätzt)' : ''}</span></div>
+      <div class="kv">${g.mhz != null ? `<div>Takt</div><div>${n0(g.mhz)} / ${n0(g.max_mhz)} MHz</div>` : ''}${g.temp != null ? `<div>Temperatur</div><div>${n0(g.temp)} °C</div>` : ''}${g.watts != null ? `<div>Leistung</div><div>${n1(g.watts)} W</div>` : ''}
+      ${g.mem_total_mb ? `<div>VRAM</div><div>${n0(g.mem_used_mb)} / ${n0(g.mem_total_mb)} MB</div>` : ''}${g.procs?.length ? `<div>Prozesse</div><div>${g.procs.map((p) => esc(p.name)).join(', ')}</div>` : ''}</div></div>`).join('')
+      : '<div class="empty">Keine GPU erkannt.</div>');
+  },
+};
+
+PAGES.security = {
+  title: 'Sicherheit',
+  sub: 'Offene Türen, schwache Einstellungen und der Zustand der Hardware.',
+  mount: () => `<div class="grid g3 mb">
+      <div class="panel"><div class="panel-h">Sicherheit ${info('Ports, Logins, Freigaben, Container-Rechte. 100 = keine Befunde.')}<span class="right" data-slot="stag"></span></div><div data-slot="g-sec"></div><div class="muted small" style="text-align:center;margin-top:10px" data-slot="schk"></div></div>
+      <div class="panel"><div class="panel-h">Gesundheit ${info('Platten, Temperaturen, Parität und Container.')}<span class="right" data-slot="htag"></span></div><div data-slot="g-health"></div></div>
+      <div class="panel"><div class="panel-h">Befunde</div><div data-slot="scores"></div></div></div>
+    <div class="grid g2"><div class="panel"><div class="panel-h">Sicherheit <span class="right"><button class="btn small" data-act="sec:rescan">Jetzt prüfen</button></span></div><div data-slot="fsec"></div></div>
+    <div class="panel"><h2>Gesundheit (Platten, Temperaturen, Container)</h2><div data-slot="fhealth"></div></div></div>`,
+  update(s) {
+    const sec = s.security || {}, f = sec.findings || [];
+    gauge($('#page [data-slot="g-sec"]'), sec.score, 'sec'); gauge($('#page [data-slot="g-health"]'), sec.health_score, 'health');
+    setSlot('stag', scoreTag(sec.score)); setSlot('htag', scoreTag(sec.health_score)); setSlot('schk', `zuletzt geprüft ${ago(sec.checked_ts)}`);
+    const cnt = (sv) => f.filter((x) => x.severity === sv).length;
+    setSlot('scores', `<div class="status-list" style="margin-top:0">
+      <a href="#security"><span class="ic crit">${ico('xc')}</span><span>Kritisch<small>sofort ansehen</small></span><em>${cnt('crit')}</em></a>
+      <a href="#security"><span class="ic warn">${ico('warn')}</span><span>Warnungen<small>sollte man beheben</small></span><em>${cnt('warn')}</em></a>
+      <a href="#security"><span class="ic">${ico('info')}</span><span>Hinweise<small>zur Info</small></span><em>${cnt('info')}</em></a></div>`);
+    const list = (cat) => { const xs = f.filter((x) => x.category === cat); return xs.length ? xs.map((x) => `<div class="finding"><span class="ic">${sevHtml(x.severity, true)}</span><b>${esc(x.title)}</b>
+      ${x.detail ? `<div class="dt">${esc(x.detail)}</div>` : ''}${x.fix ? `<div class="fx">→ ${esc(x.fix)}</div>` : ''}</div>`).join('') : '<div class="empty">Keine Befunde – alles in Ordnung.</div>'; };
+    setSlot('fsec', list('security'));
+    setSlot('fhealth', list('health'));
+  },
+};
+
+PAGES.history = {
+  title: 'Verlauf & Protokoll',
+  sub: 'Wie es war – und was passiert ist.',
+  mount: () => `<div class="panel mb"><div class="panel-h">Verlauf <span class="right">${seg('range', [[3600, '1 h'], [6 * 3600, '6 h'], [86400, '24 h'], [3 * 86400, '3 Tage'], [7 * 86400, '7 Tage']], S.histRange)}</span></div>
+    <div class="grid g2">
+      <div><canvas class="chart" id="ch-h-cpu"></canvas>${legend([['CPU %', COL.cpu], ['IO-Wait %', COL.io], ['RAM %', COL.mem]])}</div>
+      <div><canvas class="chart" id="ch-h-temp"></canvas><div data-slot="htl"></div></div>
+      <div><canvas class="chart" id="ch-h-pw"></canvas>${legend([['CPU-Paket W', COL.pkg], ['Gesamt (USV) W', COL.ups]])}</div>
+      <div><canvas class="chart" id="ch-h-net"></canvas>${legend([['Empfangen', COL.rx], ['Gesendet', COL.tx]])}</div>
+      <div><canvas class="chart" id="ch-h-inet"></canvas>${legend([['Internet-Latenz ms', COL.lat]])}</div>
+      <div><canvas class="chart" id="ch-h-grp"></canvas><div data-slot="hgl"></div></div>
+    </div></div>
+    <div class="grid g2"><div class="panel"><h2>Top-Verbraucher im Zeitraum</h2><div data-slot="top"></div></div>
+    <div class="panel"><div class="panel-h">Ereignisse & Eingriffe <span class="right"><select id="ev-cat">
+      ${[['', 'Alle'], ['alert', 'Alarme'], ['audit', 'Eingriffe & Logins'], ['container', 'Container'], ['internet', 'Internet'], ['security', 'Sicherheit'], ['system', 'System']].map(([v, l]) => `<option value="${v}" ${S.evCat === v ? 'selected' : ''}>${l}</option>`).join('')}
+    </select></span></div><div data-slot="events"></div></div></div>`,
+  init() {
+    $('#ev-cat').addEventListener('change', (e) => { S.evCat = e.target.value; PAGES.history.load(); });
+    this.load();
+    S.timer = setInterval(() => this.load(), 30000);
+  },
+  async load() {
+    const r = S.histRange;
+    try {
+      const [h, top, ev] = await Promise.all([
+        api(`/api/history?keys=cpu,iowait,mem,cpu_temp,pkg_w,ups_w,net_rx,net_tx,inet_ms&range=${r}`),
+        api(`/api/top?range=${r}`), api(`/api/events?limit=150${S.evCat ? '&category=' + S.evCat : ''}`)]);
+      if (S.page !== 'history') return;
+      // Schwelle aus der tatsächlichen Bucket-Grösse: „Messwert speichern alle" kann bis 300 s betragen
+      const gap = Math.max(180, (h.bucket || 0) * 3);
+      const sr = (k, i = 1) => (h.series[k] || []).map((p) => [p[0], p[i]]);
+      const o = (fmt, max) => ({ gap, fmt, max });
+      chart('ch-h-cpu', o(n0, 100))?.set([{ label: 'CPU %', color: COL.cpu, data: sr('cpu'), fill: true }, { label: 'IO-Wait %', color: COL.io, data: sr('iowait') }, { label: 'RAM %', color: COL.mem, data: sr('mem') }]);
+      const temps = [{ label: 'CPU °C', color: COL.temp, data: sr('cpu_temp') }, { label: 'CPU max °C', color: COL.temp2, data: sr('cpu_temp', 2) }];
+      chart('ch-h-temp', o((v) => n0(v) + ' °C'))?.set(temps);
+      setSlot('htl', legend([['CPU-Temp Ø', COL.temp], ['CPU-Temp max', COL.temp2]]));
+      chart('ch-h-pw', o((v) => n0(v) + ' W'))?.set([{ label: 'CPU-Paket', color: COL.pkg, data: sr('pkg_w'), fill: true }, { label: 'Gesamt', color: COL.ups, data: sr('ups_w') }]);
+      chart('ch-h-net', o((v) => fmtBits(v).replace('/s', '')))?.set([{ label: '↓', color: COL.rx, data: sr('net_rx'), fill: true }, { label: '↑', color: COL.tx, data: sr('net_tx') }]);
+      chart('ch-h-inet', o((v) => n0(v) + ' ms'))?.set([{ label: 'Latenz', color: COL.lat, data: sr('inet_ms') }]);
+      const items = top.items || [];
+      const top5 = items.filter((x) => x.cpu_avg > 0).sort((a, b) => b.cpu_avg - a.cpu_avg).slice(0, 5);
+      if (top5.length) {
+        const gh = await api(`/api/history?keys=${top5.map((x) => encodeURIComponent('g_cpu:' + x.name)).join(',')}&range=${r}`);
+        chart('ch-h-grp', o((v) => n1(v) + ' %'))?.set(top5.map((x, i) => ({ label: x.name, color: PAL[i], data: (gh.series['g_cpu:' + x.name] || []).map((p) => [p[0], p[1]]) })));
+        setSlot('hgl', legend(top5.map((x, i) => [x.name + ' (CPU %)', PAL[i]])));
+      } else { chart('ch-h-grp', o(n1))?.set([]); setSlot('hgl', legend([['CPU je Verbraucher', 'var(--c2)']])); }
+      setSlot('top', items.length ? `<table><thead><tr><th>Verbraucher</th><th class="r">CPU Ø</th><th class="r">CPU max</th><th class="r">Energie*</th><th class="r">Kosten*</th></tr></thead><tbody>
+        ${items.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td class="r">${n1(x.cpu_avg, 2)} %</td><td class="r">${n1(x.cpu_max)} %</td><td class="r">${x.wh ? n1(x.wh) + ' Wh' : '–'}</td><td class="r">${x.wh ? n1((x.wh / 1000) * top.price_kwh, 2) + ' ' + (top.currency || CUR()) : '–'}</td></tr>`).join('')}</tbody></table>
+        <div class="muted small" style="margin-top:6px">* geschätzter Mehrverbrauch des CPU-Pakets durch diesen Verbraucher.</div>` : '<div class="empty">Noch keine Verlaufsdaten – kommt nach ein paar Minuten.</div>');
+      setSlot('events', ev.length ? `<table><tbody>${ev.map((e) => `<tr><td class="small muted" style="white-space:nowrap">${fmtTime(e.ts)}</td><td>${sevHtml(SEV_IC[e.level] ? e.level : 'info', true)}</td><td>${tag(e.category)}</td><td>${esc(e.message)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Keine Ereignisse</div>');
+    } catch (e) { toast(e.message, true); }
+  },
+  update() {},
+};
+
+/* ------------------------------------------------------------------ Aktionen */
+async function doAction(d) {
+  const [kind, act] = d.act.split(':');
+  if (kind === 'ui') {
+    if (act === 'theme') setTheme(dark() ? 'light' : 'dark');
+    else if (act === 'palette') palettePop(!$('#palpop'));
+    else if (act === 'pal') { setTheme(null, d.pal); palettePop(false); }
+    else if (act === 'logout') { await api('/api/logout', { method: 'POST' }).catch(() => {}); showLogin(); }
+    return;
+  }
+  try {
+    if (kind === 'c') {
+      if (act === 'logs') return showLogs(d.id, d.name);
+      const body = { action: act };
+      if (act === 'limit') {
+        const thr = S.snap?.cpu?.threads || 4;
+        const v = await promptModal(`CPU von „${d.name}“ begrenzen`, `Wie viele CPU-Kerne darf der Container höchstens nutzen? (z. B. 2 oder 0.5, dein System hat ${thr} Threads). Gilt sofort und bis der Container neu erstellt/aktualisiert wird.`, String(Math.max(1, Math.round(thr / 4))));
+        if (v == null) return;
+        body.cpus = parseFloat(String(v).replace(',', '.'));
+        if (!(body.cpus > 0)) return toast('Ungültige Zahl', true);
+      } else if (act === 'memlimit') {
+        const GB = 1024 ** 3, used = +d.mem || 0, total = S.snap?.mem?.total || 0;
+        const sug = Math.max(0.5, Math.ceil((used * 1.5) / GB * 2) / 2);
+        const v = await promptModal(`RAM von „${d.name}“ begrenzen`, `Wie viel Arbeitsspeicher darf der Container höchstens nutzen, in GB? (z. B. 2 oder 0.5)${used ? ` Er braucht gerade ${fmtB(used)}.` : ''}${total ? ` Dein Server hat ${fmtB(total)}.` : ''} Gilt sofort und bis der Container neu erstellt/aktualisiert wird.`, String(sug));
+        if (v == null) return;
+        const gb = parseFloat(String(v).replace(',', '.'));
+        if (!(gb > 0)) return toast('Ungültige Zahl', true);
+        body.mem = Math.round(gb * GB);
+        if (body.mem < used && !(await confirmModal('Weniger als gerade belegt', `„${d.name}“ nutzt gerade ${fmtB(used)}. Bei ${fmtB(body.mem)} muss er sofort Speicher freigeben – schafft er das nicht, beendet ihn das System (Out of Memory).`, 'Trotzdem begrenzen', true))) return;
+      } else if (['stop', 'restart', 'pause'].includes(act)) {
+        const txt = { stop: 'stoppen? Der Dienst ist danach nicht erreichbar.', restart: 'neu starten?', pause: 'pausieren? Alle Prozesse werden eingefroren, bis du fortsetzt.' }[act];
+        if (!(await confirmModal('Container ' + ({ stop: 'stoppen', restart: 'neu starten', pause: 'pausieren' }[act]), `„${d.name}“ ${txt}`, 'Ja', act === 'stop'))) return;
+      }
+      const r = await api(`/api/container/${encodeURIComponent(d.id)}/action`, { method: 'POST', body });
+      toast(r.message);
+    } else if (kind === 'p') {
+      const txt = {
+        throttle: `„${d.name}“ drosseln? Der Prozess (und seine Kindprozesse) läuft weiter, bekommt CPU und Festplatte aber nur noch, wenn sonst nichts zu tun ist.`,
+        term: `„${d.name}“ (PID ${d.pid}) beenden? Das Programm wird gebeten, sich sauber zu schließen.`,
+        kill: `„${d.name}“ (PID ${d.pid}) HART beenden? Ungespeicherte Daten können verloren gehen.`,
+      }[act];
+      if (txt && !(await confirmModal('Prozess ' + ({ throttle: 'drosseln', term: 'beenden', kill: 'hart beenden' }[act]), txt, 'Ja', act !== 'throttle'))) return;
+      const r = await api(`/api/process/${d.pid}/action`, { method: 'POST', body: { action: act, ctime: d.ctime ? +d.ctime : null } });
+      toast(r.message);
+    } else if (kind === 'sec') {
+      toast('Prüfung läuft…');
+      await api('/api/security/rescan', { method: 'POST' });
+      toast('Sicherheitsprüfung abgeschlossen');
+    } else if (kind === 'net') {
+      toast('Speedtest läuft (ca. 20 s)…');
+      const r = await api('/api/speedtest', { method: 'POST' });
+      if (r.error) toast('Speedtest: ' + r.error, true); else toast(`↓ ${r.down_mbps} Mbit/s · ↑ ${r.up_mbps} Mbit/s`);
+    }
+  } catch (e) { toast(e.message, true); }
+}
+async function showLogs(id, name) {
+  const b = modal(`<h3>Logs: ${esc(name)}</h3><pre>lade…</pre><div class="acts"><button class="btn" data-modal="cancel">Schließen</button></div>`, true);
+  try {
+    const r = await api(`/api/container/${encodeURIComponent(id)}/logs?tail=400`);
+    const pre = $('pre', b); if (!pre) return;
+    pre.textContent = r.logs || '(keine Ausgabe)'; pre.scrollTop = pre.scrollHeight;
+  } catch (e) { const pre = $('pre', b); if (pre) pre.textContent = e.message; }
+}
+
+document.addEventListener('click', (e) => {
+  if ($('#palpop') && !e.target.closest('#palpop, #pal-btn')) palettePop(false);
+  const sb = e.target.closest('.seg button');
+  if (sb) {
+    const g = sb.parentElement, btns = [...g.children];
+    g.style.setProperty('--i', btns.indexOf(sb));
+    btns.forEach((x) => { x.classList.toggle('on', x === sb); x.setAttribute('aria-pressed', String(x === sb)); });
+    onSeg(g.dataset.seg, sb.dataset.v); return;
+  }
+  const a = e.target.closest('[data-act]');
+  if (a) { e.stopPropagation(); doAction(a.dataset); return; }
+  const go = e.target.closest('[data-go]');
+  if (go) { location.hash = go.dataset.go; return; }
+  if (e.target.closest('a,button,input,select,summary')) return;
+  const row = e.target.closest('[data-toggle]');
+  if (row) { const k = row.dataset.toggle; if (S.open.has(k)) S.open.delete(k); else S.open.add(k); if (S.snap) PAGES[S.page].update(S.snap); }
+});
+
+/* ------------------------------------------------------------------ Gerüst */
+const NAV = ['overview', 'cpu', 'services', 'processes', 'network', 'storage', 'power', 'security', 'history', 'settings'];
+const PALETTES = [['mono', 'Schwarz-Weiß', ['#121212', '#ffffff', '#d2d2cd']], ['pastel', 'Pastell', ['#a9d2f1', '#a7e1ca', '#f6b4a3', '#f1e08f']],
+  ['ocean', 'Ozean', ['#9fcbef', '#9fdce0', '#173f5f']], ['sage', 'Salbei', ['#bfe0c4', '#ece2a8', '#2f6b4f']]];
+const dark = () => document.documentElement.dataset.theme === 'dark';
+function buildDock() {
+  $('#dock').innerHTML = `<a class="dock-btn logo-btn" href="#overview" aria-label="NAS Pulse – Übersicht"><span class="logo-mark">${ico('logo')}</span></a><span class="sep"></span>
+    ${NAV.map((k) => `<a class="dock-btn" href="#${k}" data-page="${k}" aria-label="${esc(PAGES[k].title)}">${ico(k)}<span class="tipr">${esc(PAGES[k].title)}</span><span class="cnt hidden"></span></a>`).join('')}
+    <span class="sep"></span>
+    <button class="dock-btn" data-act="ui:theme" id="theme-btn" aria-label="Hell oder dunkel"></button>
+    <button class="dock-btn" data-act="ui:palette" id="pal-btn" aria-expanded="false" aria-haspopup="true" aria-label="Farben">${ico('palette')}<span class="tipr">Farben</span></button>
+    <button class="dock-btn" data-act="ui:logout" aria-label="Abmelden">${ico('logout')}<span class="tipr">Abmelden</span></button>`;
+  themeBtn();
+}
+function themeBtn() { const b = $('#theme-btn'); if (b) b.innerHTML = `${ico(dark() ? 'sun' : 'moon')}<span class="tipr">${dark() ? 'Hell' : 'Dunkel'}</span>`; }
+function setTheme(theme, palette) {
+  const r = document.documentElement;
+  if (theme) r.dataset.theme = theme;
+  if (palette) r.dataset.palette = palette;
+  try { localStorage.setItem('np-theme', r.dataset.theme); localStorage.setItem('np-palette', r.dataset.palette); } catch { /* privat */ }
+  themeBtn();
+  requestAnimationFrame(() => Object.values(S.charts).forEach((c) => c.draw()));
+  if (S.snap) PAGES[S.page].update(S.snap);
+}
+function palettePop(open) {
+  let pop = $('#palpop');
+  const btn = $('#pal-btn');
+  if (!open) { pop?.remove(); btn?.setAttribute('aria-expanded', 'false'); return; }
+  pop = document.createElement('div');
+  pop.id = 'palpop'; pop.className = 'palette-pop float'; pop.setAttribute('role', 'menu');
+  const cur = document.documentElement.dataset.palette;
+  pop.innerHTML = PALETTES.map(([k, l, cols]) => `<button type="button" data-act="ui:pal" data-pal="${k}" aria-pressed="${k === cur}"><span class="swatch">${cols.map((c) => `<i style="background:${c}"></i>`).join('')}</span>${l}</button>`).join('');
+  document.body.appendChild(pop);
+  if (innerWidth > 860 && btn) { const r = btn.getBoundingClientRect(); pop.style.left = `${$("#dock").getBoundingClientRect().right + 14}px`; pop.style.top = `${Math.min(innerHeight - pop.offsetHeight - 12, r.top - 8)}px`; }
+  btn?.setAttribute('aria-expanded', 'true');
+}
+function riseTitle(el, text) {
+  let n = 0;
+  el.setAttribute('aria-label', text);
+  el.innerHTML = text.split(' ').map((w) => `<span class="w" aria-hidden="true">${[...w].map((c) => `<span class="c" style="--d:${n++}">${esc(c)}</span>`).join('')}</span>`).join(' ');
+}
+function render() {
+  if (S.timer) { clearInterval(S.timer); S.timer = null; }
+  const p = PAGES[S.page];
+  riseTitle($('#page-title'), p.title);
+  $('#page-sub').textContent = p.sub || '';
+  document.title = `${p.title} · NAS Pulse`;
+  document.querySelectorAll('#dock [data-page]').forEach((a) => { if (a.dataset.page === S.page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  $('#page').innerHTML = p.mount();
+  $('#page').querySelectorAll('.panel, .kpis').forEach((el, i) => { el.classList.add('land'); el.style.setProperty('--i', Math.min(i + 2, 9)); });
+  S.charts = {};
+  if (p.init) p.init();
+  if (S.snap) p.update(S.snap);
+  window.scrollTo(0, 0);
+}
+function route() {
+  const k = location.hash.slice(1);
+  S.page = PAGES[k] ? k : 'overview';
+  palettePop(false);
+  render();
+}
+window.addEventListener('hashchange', route);
+window.addEventListener('resize', () => { Object.values(S.charts).forEach((c) => c.draw()); palettePop(false); });
+
+function onSeg(name, v) {
+  if (name === 'hbm') { S.hbMetric = v; PAGES.overview.drawHours(); }
+  else if (name === 'live') { S.live = v; if (S.snap) PAGES.overview.update(S.snap); }
+  else if (name === 'scope') { S.scope = v; if (S.snap) PAGES.overview.update(S.snap); }
+  else if (name === 'range') { S.histRange = +v; PAGES.history.load(); }
+}
+
+function updateChrome(s) {
+  const h = s.host || {};
+  $('#host-name').textContent = h.name || 'NAS';
+  $('#host-av').textContent = (h.name || 'NAS').slice(0, 2).toUpperCase();
+  $('#host-line').textContent = [h.unraid ? 'Unraid ' + h.unraid : null, h.cpu_model?.replace(/\(R\)|\(TM\)|12th Gen |CPU /g, '').replace(/\s+/g, ' '), h.boot_ts ? 'läuft seit ' + fmtDur(now() - h.boot_ts) : null, s.nprocs + ' Prozesse'].filter(Boolean).join(' · ');
+  $('#demo-banner').classList.toggle('hidden', !s.demo);
+  setHtml($('#alerts-top'), (s.alerts || []).map((a) => { const l = a.level === 'crit' ? 'crit' : a.level === 'warn' ? 'warn' : 'info'; return `<span class="tag ${l}">${ico(SEV_IC[l])}${esc(a.title)}</span>`; }).join(''));
+  const f = s.security?.findings || [];
+  const setCnt = (page, n, warn) => { const el = $(`#dock [data-page="${page}"] .cnt`); if (!el) return; el.textContent = n; el.classList.toggle('hidden', !n); el.classList.toggle('warn', !!warn); };
+  const sc = f.filter((x) => x.severity === 'crit').length;
+  setCnt('security', sc || f.filter((x) => x.severity === 'warn').length, !sc);
+  setCnt('overview', (s.insights || []).filter((i) => i.severity === 'crit').length);
+}
+
+function onSnap(s) {
+  S.snap = s;
+  const last = S.buf[S.buf.length - 1];
+  if (!last || s.ts - last.t >= 1) {
+    S.buf.push({ t: s.ts, cpu: s.cpu.total, iowait: s.cpu.iowait, temp: s.sensors.cpu_temp, pkg: s.power.cpu_package, ups: s.power.total_w, rx: s.net.rx_bps, tx: s.net.tx_bps });
+    while (S.buf.length && S.buf[0].t < s.ts - 660) S.buf.shift();
+  }
+  updateChrome(s);
+  try { PAGES[S.page].update(s); } catch (e) { console.error(e); }
+}
+
+// Live-Puffer aus der Datenbank auffüllen: beim Start (damit Kurven nicht leer beginnen) und nach jeder
+// Unterbrechung (Verbindung weg, Tab/App im Hintergrund) – der Server hat in der Zeit weiter gespeichert.
+async function seedBuf() {
+  try {
+    const K = { cpu: 'cpu', iowait: 'iowait', temp: 'cpu_temp', pkg: 'pkg_w', ups: 'ups_w', rx: 'net_rx', tx: 'net_tx' };
+    const d = await api(`/api/history?keys=${Object.values(K).join(',')}&range=660`);
+    const rows = new Map();
+    for (const [f, k] of Object.entries(K)) for (const [ts, v] of d.series[k] || []) { if (!rows.has(ts)) rows.set(ts, { t: ts }); rows.get(ts)[f] = v; }
+    // nur Werte übernehmen, die in ein Loch fallen: kein Live-Wert näher als 6 s
+    const live = S.buf.map((x) => x.t), near = (t) => {
+      let lo = 0, hi = live.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (live[m] < t) lo = m + 1; else hi = m; }
+      return (lo < live.length && live[lo] - t < 6) || (lo > 0 && t - live[lo - 1] < 6);
+    };
+    const add = [...rows.values()].filter((r) => !near(r.t));
+    if (!add.length) return;
+    const cut = now() - 660;
+    S.buf = [...S.buf, ...add].filter((x) => x.t >= cut).sort((x, y) => x.t - y.t);
+    if (S.snap) PAGES[S.page].update(S.snap);
+  } catch (e) { console.warn('Verlauf nicht geladen', e); }
+}
+let seedT = null;
+const reseed = () => { clearTimeout(seedT); seedT = setTimeout(seedBuf, 1500); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) reseed(); });
+
+function connect() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  S.ws = ws;
+  ws.onopen = () => { S.retry = 1000; $('#conn span').textContent = 'live'; $('#conn').classList.add('on'); if (S.buf.length) reseed(); };
+  ws.onmessage = (e) => onSnap(JSON.parse(e.data));
+  ws.onclose = (e) => {
+    $('#conn span').textContent = 'getrennt – verbinde neu…'; $('#conn').classList.remove('on');
+    if (e.code === 4401) return showLogin();
+    setTimeout(connect, S.retry); S.retry = Math.min(15000, S.retry * 1.6);
+  };
+}
+
+/* ------------------------------------------------------------------ Login & Start */
+function showLogin(hint) {
+  if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
+  $('#app').classList.add('hidden'); $('#login').classList.remove('hidden');
+  if (hint) $('#login-hint').classList.remove('hidden');
+  $('#login-pw').focus();
+}
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#login-err').textContent = '';
+  try {
+    await api('/api/login', { method: 'POST', body: { password: $('#login-pw').value } });
+    $('#login-pw').value = '';
+    start();
+  } catch (err) { $('#login-err').textContent = err.message; }
+});
+
+async function start() {
+  $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
+  buildDock(); route(); connect(); seedBuf();
+}
+document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = ico(el.dataset.icon); });
+(async () => {
+  try {
+    const me = await (await fetch('/api/me', { credentials: 'same-origin' })).json();
+    if (me.version) document.getElementById('app-version').textContent = `v${me.version}`;
+    if (me.auth) start(); else showLogin(me.password_generated);
+  } catch { showLogin(); }
+})();

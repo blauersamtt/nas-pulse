@@ -1,0 +1,175 @@
+# NAS Pulse
+
+<img src="app/static/icon.png" width="72" align="right" alt="">
+
+*Made with ♥ by zerokool · AGPL-3.0 · Monitoring dashboard for Unraid (UI in German).*
+
+
+Monitoring-Container für Unraid. Eine Weboberfläche, die zeigt:
+
+- **CPU** – Gesamtlast, jeder Kern (P-Kerne mit HT-Paaren, E-Kerne wie im Unraid-Dashboard), Takt, Temperatur pro Kern, Drosselung (Thermal Throttling)
+- **RAM** – inkl. ZFS-ARC und Docker-Anteil
+- **Strom** – CPU-Paket per Intel RAPL, Gesamtverbrauch über USV (apcupsd oder NUT), Kosten pro Tag/Jahr, *geschätzter* Verbrauch pro Container/Dienst
+- **Temperaturen & Lüfter** – alle Sensoren (coretemp, NVMe, Mainboard, GPU), Plattentemperaturen aus Unraid
+- **Netzwerk** – jede Schnittstelle mit Auslastung, wer verbunden ist (SMB/NFS/SSH), offene Ports, Traffic je Container
+- **Internet** – Online-Status, Latenz, Paketverlust, DNS, öffentliche IP, Ausfälle, Speedtest
+- **Speicher** – Array-Status, jede Platte (Temperatur, Fehler, Belegung), Live-Lese-/Schreibraten, Paritätsprüfung mit Restzeit
+- **Wer verbraucht was** – jeder Prozess wird seinem Docker-Container, seiner VM oder dem Unraid-Dienst zugeordnet
+- **Warum** – eine Wissensbasis erklärt typische Lastverursacher (Plex-Transcode, Tdarr, Mover, Parität, shfs, SMB, Backups, Miner …) auf Deutsch
+- **Wie lange noch** – Paritätsprüfung aus Unraid; bei Prozessen, die eine große Datei lesen (ffmpeg, Transcoder, Kopien), aus der Leseposition in der Datei
+- **Eingreifen** – Container starten/stoppen/neu starten/pausieren, CPU begrenzen; Prozesse drosseln (niedrigste Priorität), beenden, abschießen
+- **Sicherheit** – riskante offene Ports, Telnet/SSH/HTTPS/UPnP, Root-Passwort, öffentliche Freigaben, fehlgeschlagene Logins aus dem Internet, privilegierte Container, Neustart-Schleifen, alte Images, Krypto-Miner
+- **Verlauf & Alarme** – 7 Tage Verlauf, Top-Verbraucher im Zeitraum, Ereignisprotokoll (inkl. aller Eingriffe), Benachrichtigungen per ntfy/Gotify/Discord
+
+## Installation auf Unraid
+
+Das fertige Image liegt auf `ghcr.io/blauersamtt/nas-pulse` – nichts selbst bauen nötig.
+
+### 1. Template holen
+
+Im Unraid-Terminal (oben rechts `>_`):
+
+```bash
+wget -O /boot/config/plugins/dockerMan/templates-user/my-NAS-Pulse.xml \
+  https://raw.githubusercontent.com/blauersamtt/nas-pulse/main/unraid/nas-pulse.xml
+```
+
+### 2. Container anlegen
+
+**Docker → Add Container → Template: NAS-Pulse** wählen, Passwort eintragen, **Apply**.
+Name, Logo und alle Einstellungen sind schon ausgefüllt. Updates gibt es danach wie bei jedem
+anderen Container über *Check for Updates*.
+
+### Oder mit Docker Compose
+
+```bash
+wget https://raw.githubusercontent.com/blauersamtt/nas-pulse/main/docker-compose.yml
+docker compose up -d
+```
+
+Vorher in `docker-compose.yml` das Passwort ändern.
+
+### Selbst bauen (optional)
+
+```bash
+git clone https://github.com/blauersamtt/nas-pulse && docker build -t nas-pulse nas-pulse
+```
+
+Dann im Template bei *Repository* `nas-pulse` statt `ghcr.io/blauersamtt/nas-pulse:latest` eintragen.
+
+### Android-App
+
+Die APK steht unter [Releases](https://github.com/blauersamtt/nas-pulse/releases). Lokale IP oder
+Tailscale-Adresse eintragen – die jeweils andere füllt die App selbst aus.
+
+### Öffnen
+
+`http://<IP-des-Servers>:8765` – Passwort wie eingetragen. Wurde keins gesetzt, steht ein
+zufälliges in `/mnt/user/appdata/nas-pulse/initial_password.txt`.
+
+In der dunklen Leiste links (auf dem Handy unten, seitlich wischbar): Mond/Sonne schaltet Hell/Dunkel um, die Palette wählt die
+Farben (Schwarz-Weiß, Pastell, Ozean, Salbei). Beides merkt sich der Browser. Die Kacheln oben
+sind anklickbar und führen zur passenden Detailseite.
+
+### Update
+
+Neue Dateien nach `nas-pulse-src` kopieren, Image neu bauen (Schritt 2), Container neu starten.
+
+## Einstellungen
+
+Fast alles lässt sich direkt in NAS Pulse unter **Einstellungen** (Schieberegler-Symbol im Dock)
+ändern: Strompreis und Gemeinde, Benachrichtigungen samt Testnachricht, Warnschwellen, Eingriffe
+an/aus, Verlauf, Internet-Prüfung, USV und das Passwort. Änderungen gelten sofort, ohne Neustart,
+und liegen in `/config/settings.json` bzw. `/config/password.json` – sie überstehen also Updates.
+
+- Ein in der Oberfläche gesetzter Wert hat Vorrang vor dem Template. „zurücksetzen" holt den
+  Template-Wert zurück.
+- `NP_ALLOW_ACTIONS=0` im Template ist eine harte Sperre: Eingriffe lassen sich dann auch in der
+  Oberfläche nicht einschalten.
+- Passwort vergessen? `/mnt/user/appdata/nas-pulse/password.json` löschen und den Container neu
+  starten, dann gilt wieder `NP_PASSWORD`.
+- Port, Pfade und Demo-Modus gibt es nur im Template.
+
+### Umgebungsvariablen (Startwerte)
+
+| Variable | Standard | Bedeutung |
+|---|---|---|
+| `NP_PASSWORD` | – | Login-Passwort. Leer = zufällig erzeugt |
+| `NP_PORT` | `8765` | Port der Weboberfläche |
+| `NP_GEMEINDE` | – | **Schweiz:** Gemeinde, PLZ oder BFS-Nummer → Strompreis automatisch von der ElCom (geht auch in der Oberfläche) |
+| `NP_PRICE_KWH` | `0.30` | Fester Strompreis pro kWh, gilt ohne Gemeinde |
+| `NP_TARIFF_CATEGORY` | `H4` | ElCom-Verbrauchsprofil H1–H8 |
+| `NP_VAT` | `8.1` | MWST in %, wird auf den ElCom-Tarif aufgeschlagen |
+| `NP_CURRENCY` | – | Leer = CHF mit Gemeinde, sonst €; oder fest `CHF`/`EUR` |
+| `NP_ALLOW_ACTIONS` | `1` | `0` = nur anzeigen, keine Eingriffe |
+| `NP_NOTIFY_URL` | – | ntfy (`https://ntfy.sh/thema`), Gotify (`https://host/message?token=…`) oder Discord-Webhook |
+| `NP_ALERT_CPU_TEMP` | `90` | Alarm ab CPU-Temperatur (°C) |
+| `NP_ALERT_CPU_LOAD` | `90` | Alarm bei CPU-Last (%) länger als 5 min |
+| `NP_ALERT_MEM` | `90` | Alarm bei RAM-Belegung (%) |
+| `NP_ALERT_DISK_TEMP` | `55` | Alarm ab Plattentemperatur (°C) |
+| `NP_ALERT_NVME_TEMP` | `70` | Alarm ab NVMe-Temperatur (°C) |
+| `NP_APCUPSD` | `127.0.0.1:3551` | apcupsd (Unraid-Standard-USV-Dienst) |
+| `NP_NUT` | – | NUT-Server, z. B. `127.0.0.1:3493` |
+| `NP_PING_TARGETS` | `1.1.1.1,8.8.8.8,9.9.9.9` | Ziele für Internet-Latenz |
+| `NP_HISTORY_DAYS` | `7` | Aufbewahrung des Verlaufs |
+| `NP_INTERVAL` | `2` | Aktualisierung in Sekunden |
+| `NP_DEMO` | `0` | `1` = Demo-Daten (zum Ausprobieren ohne Unraid) |
+
+## Strompreis automatisch (Schweiz)
+
+Unter **Strom & Sensoren → Strompreis** die Gemeinde oder PLZ eingeben. NAS Pulse holt den
+Tarif des Netzbetreibers aus den offenen Daten der Eidgenössischen Elektrizitätskommission
+(ElCom, über lindas.admin.ch), schlägt die MWST auf und rechnet ab dann alle Kosten in CHF.
+
+- Gibt es in der Gemeinde mehrere Netzbetreiber, wählt man seinen aus (steht auf der Stromrechnung).
+- Den Tarif fürs nächste Jahr veröffentlicht die ElCom jeweils Anfang September. NAS Pulse zeigt
+  ihn als Vorschau an und wechselt am 1. Januar automatisch.
+- Fällt die Verbindung aus, gilt der zuletzt geladene Tarif weiter.
+- Übertragen wird nur die Gemeinde-Abfrage an die Bundesplattform LINDAS, sonst nichts.
+
+## Warum der Container so viele Rechte braucht
+
+| Einstellung | Wofür |
+|---|---|
+| `--network=host` | echte Netzwerkschnittstellen, offene Ports, USV-Dienst auf 127.0.0.1 |
+| `--pid=host` | alle Prozesse des Servers sehen → „wer verbraucht was“ |
+| `--cap-add=SYS_PTRACE` | Lese-/Schreibraten und Dateiposition fremder Prozesse (für die Restzeit) |
+| `/var/run/docker.sock` | Container-Statistiken und -Steuerung |
+| `/sys`, `/var/local/emhttp`, `/boot/config`, `/var/log` (nur lesend) | Sensoren, Strom, Array/Platten, Sicherheitsprüfung, Logins |
+
+> **Wichtig:** Wer den Docker-Socket hat, hat praktisch Root auf dem Server. Deshalb:
+> starkes Passwort setzen, Port **8765 niemals im Router freigeben**. Für Zugriff von
+> unterwegs WireGuard (in Unraid eingebaut) oder Tailscale nutzen.
+> Mit `NP_ALLOW_ACTIONS=0` sind alle Eingriffe abgeschaltet.
+
+Geschützt ist außerdem: NAS Pulse stoppt/pausiert/begrenzt sich nicht selbst, und kritische
+Systemprozesse (init, emhttpd, shfs, dockerd, sshd, nginx, …) lassen sich nicht beenden –
+nur drosseln.
+
+## Grenzen (ehrlich)
+
+- **Strom pro Container ist eine Schätzung**: CPU-Paketleistung über der Grundlast, aufgeteilt nach CPU-Anteil. Platten, Mainboard und Netzteilverluste stecken nicht drin.
+- **Gesamtverbrauch der Steckdose** gibt es nur mit USV (oder einer anderen Messquelle). Ohne USV wird nur die CPU (RAPL) gemessen. Bei AMD-CPUs liefert RAPL je nach Kernel keine Werte.
+- **Netzwerk pro Prozess** misst Linux nicht. Pro Container geht es nur für Container mit eigenem Netzwerk (Bridge); Container im Host-Netz laufen unter „Host-Netz“.
+- **Restzeit** gibt es nur, wo sie sich ehrlich bestimmen lässt: Parität/Rebuild, und Prozesse, die eine große Datei sequentiell lesen. Für Downloads, Datenbanken usw. gibt es keine.
+- **Name und Logo:** kommen aus dem Template (Logo von GitHub). Docker-Namen dürfen keine Leerzeichen enthalten, darum heisst der Container `NAS-Pulse`.
+- **CPU- und RAM-Begrenzung** (`docker update`) gehen verloren, wenn Unraid den Container neu erstellt (z. B. nach Template-Änderung oder Update).
+- Fehlen Temperatursensoren: im Unraid-Plugin **Dynamix System Temperature** die Sensor-Treiber erkennen und laden lassen.
+
+## Lokal ausprobieren (ohne Unraid)
+
+```bash
+pip install -r requirements.txt
+NP_DEMO=1 NP_PASSWORD=demo NP_DATA=./data python -m app.main
+```
+
+Dann `http://localhost:8765` öffnen (Passwort `demo`).
+
+## Lizenz
+
+NAS Pulse – made with ♥ by zerokool.
+
+Copyright (C) 2026 zerokool. Freie Software unter der **GNU Affero General Public License v3.0** (`AGPL-3.0-only`), Volltext in [LICENSE](LICENSE).
+Du darfst NAS Pulse nutzen, ändern und weitergeben. Wer eine geänderte Fassung anderen zur Verfügung stellt – auch nur übers Netz –, muss deren Quellcode unter derselben Lizenz offenlegen.
+Jede laufende Instanz liefert ihren eigenen Quellcode unter `/source` und den Lizenztext unter `/license` aus (Links in der Fusszeile).
+

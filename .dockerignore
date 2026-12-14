@@ -1,0 +1,4 @@
+android
+**/__pycache__
+**/*.pyc
+.venv

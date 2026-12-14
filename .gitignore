@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+# Android: Build-Ausgaben und der private Signatur-Schlüssel gehören nie ins Repo
+android/build/
+android/app/build/
+android/.gradle/
+android/local.properties
+android/keystore.properties
+*.jks
+*.keystore
+*.apk
