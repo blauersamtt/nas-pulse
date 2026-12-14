@@ -86,7 +86,7 @@ FIELDS: list[dict] = [
     {"key": "modem_url", "env": "NP_MODEM_URL", "group": "modem", "label": "Adresse des Modems", "type": "url",
      "help": "Sagemcom-Glasfasermodem (z. B. Fiber Box), meist http://192.168.1.1. NAS Pulse liest nur, was auch die Login-Seite zeigt – ohne Passwort. Leer = aus"},
     {"key": "unifi_url", "env": "NP_UNIFI_URL", "group": "unifi", "label": "Adresse der UniFi-Konsole", "type": "url",
-     "help": "Eigene IP der UDM, UDM Pro/SE, UCG oder des Cloud Keys, z. B. https://192.168.1.1 – hängt ein Modem davor, oft eine andere Adresse. Leer = aus"},
+     "help": "UDM/UCG/Cloud Key: deren eigene IP, z. B. https://192.168.1.1. UniFi OS Server (Windows/Linux): https://IP-des-Rechners:11443. Leer = aus"},
     {"key": "unifi_key", "env": "NP_UNIFI_KEY", "group": "unifi", "label": "API-Key", "type": "key", "mask": True,
      "help": "In UniFi Network: Einstellungen → Control Plane → Integrations → API-Key erstellen. NAS Pulse liest nur, es ändert nichts"},
     {"key": "unifi_site", "env": "NP_UNIFI_SITE", "group": "unifi", "label": "Site", "type": "opt", "help": "Leer = die erste (bei einer UDM gibt es meist nur eine)"},

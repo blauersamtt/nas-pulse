@@ -134,7 +134,7 @@ Empfangspegel: −8 bis −25 dBm ist gut, darunter wird es knapp, unter −27 d
 ## UniFi einbinden
 
 1. In UniFi Network: **Einstellungen → Control Plane → Integrations → API-Key erstellen** und kopieren.
-2. In NAS Pulse: **Einstellungen → UniFi** die Adresse der Konsole (z. B. `https://192.168.1.1`) eintragen und den Schlüssel einfügen.
+2. In NAS Pulse: **Einstellungen → UniFi** die Adresse der Konsole eintragen und den Schlüssel einfügen. UDM/UCG/Cloud Key: deren IP, z. B. `https://192.168.1.1`. **UniFi OS Server** (Windows/Linux): `https://IP-des-Rechners:11443`.
 3. **Verbindung testen**, dann **Speichern**. Die Seite **UniFi-Netz** zeigt Geräte, Clients und Internet.
 
 NAS Pulse nutzt die offizielle Network-Schnittstelle (UniFi Network ab Version 9) und liest nur. Der Schlüssel liegt in `settings.json` im Datenordner und wird nie an den Browser geschickt. Datenraten je Client, Latenz und Anbieter kommen aus der älteren Schnittstelle der Konsole; gibt sie die mit dem API-Key nicht heraus, fehlen nur diese Werte. Die UDM nutzt ein selbst ausgestelltes Zertifikat, darum ist „Zertifikat prüfen“ standardmässig aus.

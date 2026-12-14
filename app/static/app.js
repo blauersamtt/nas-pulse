@@ -1017,8 +1017,8 @@ PAGES.unifi = {
     setSlot('u-stats', `<div class="stat-row">
       ${ustat('Geräte online', `${sm.online}/${sm.total}`, sm.down?.length ? 'crit' : 'ok', sm.down?.length ? 'weg: ' + esc(sm.down.join(', ')) : 'alle erreichbar')}
       ${ustat('Clients', n0(c.total), '', `${n0(c.wireless)} WLAN · ${n0(c.wired)} Kabel${c.vpn ? ` · ${n0(c.vpn)} VPN` : ''}`)}
-      ${ustat('Internet ↓', mbit(w.rx_bps), '', w.down_mbps ? `Speedtest ${n0(w.down_mbps)} Mbit/s` : 'gerade')}
-      ${ustat('Internet ↑', mbit(w.tx_bps), '', w.up_mbps ? `Speedtest ${n0(w.up_mbps)} Mbit/s` : 'gerade')}
+      ${w.rx_bps != null ? ustat('Internet ↓', mbit(w.rx_bps), '', w.down_mbps ? `Speedtest ${n0(w.down_mbps)} Mbit/s` : 'gerade') : ''}
+      ${w.rx_bps != null ? ustat('Internet ↑', mbit(w.tx_bps), '', w.up_mbps ? `Speedtest ${n0(w.up_mbps)} Mbit/s` : 'gerade') : ''}
       ${w.latency_ms != null ? ustat('Latenz (UDM)', n0(w.latency_ms) + ' ms', w.latency_ms > 60 ? 'warn' : '', w.drops ? `${w.drops} Abbrüche gemeldet` : '') : ''}
       ${w.isp ? ustat('Anbieter', esc(w.isp), '', w.ip ? `<span class="mono">${esc(w.ip)}</span>` : '') : ''}
       ${ustat('Firmware-Updates', n0(sm.updates), sm.updates ? 'warn' : 'ok', sm.updates ? 'in UniFi einspielen' : 'alles aktuell')}</div>`);
