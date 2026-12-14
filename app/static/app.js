@@ -6,7 +6,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const S = { snap: null, page: 'overview', buf: [], open: new Set(), procQ: '', allProcs: null, histRange: 3600, evCat: '',
-  hbMetric: 'cpu', live: 'cpu', scope: 'all', h24: null,
+  hbMetric: 'cpu', live: 'cpu', scope: 'all', h24: null, procSort: 'cpu', force: false, statP: 'month', statD: null, statM: 'cost',
   ws: null, retry: 1000, charts: {}, timer: null, badIcons: new Set(), modalResolve: null };
 
 /* ------------------------------------------------------------------ Formatierung */
@@ -76,7 +76,47 @@ const IC = {
   ok: '<path d="M20 6 9 17l-5-5"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   temp: '<path d="M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z"/>',
+  // Auswertung & Navigation
+  stats: '<path d="M3 3v18h18"/><path d="M7 16v-4M12 16V8M17 16V5"/>',
+  chevl: '<path d="m15 18-6-6 6-6"/>',
+  chevr: '<path d="m9 18 6-6-6-6"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+  // Aktionen
+  play: '<path d="M7 4.6v14.8a1 1 0 0 0 1.5.9l11.8-7.4a1 1 0 0 0 0-1.7L8.5 3.7A1 1 0 0 0 7 4.6z"/>',
+  pause: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
+  stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+  restart: '<path d="M21 12a9 9 0 1 1-9-9c2.5 0 4.9 1 6.7 2.7L21 8"/><path d="M21 3v5h-5"/>',
+  logs: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v5h5M16 13H8M16 17H8M10 9H8"/>',
+  ext: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  gauge: '<path d="m12 14 4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/>',
+  ram: '<path d="M6 19v-3M10 19v-3M14 19v-3M18 19v-3M8 11V9M12 11V9M16 11V9M2 15h20"/><path d="M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v1.1a2 2 0 0 0 0 3.8V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-5.1a2 2 0 0 0 0-3.8z"/>',
+  snail: '<path d="M2 13a6 6 0 1 0 12 0 4 4 0 1 0-8 0 2 2 0 0 0 4 0"/><circle cx="10" cy="13" r="8"/><path d="M2 21h12c4.4 0 8-3.6 8-8V7a2 2 0 1 0-4 0v6M18 3l1.1 2.2M22 3l-1.1 2.2"/>',
+  quit: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/>',
+  kill: '<path d="M2.6 16.7A2 2 0 0 1 2 15.3V8.7a2 2 0 0 1 .6-1.4l4.7-4.7A2 2 0 0 1 8.7 2h6.6a2 2 0 0 1 1.4.6l4.7 4.7a2 2 0 0 1 .6 1.4v6.6a2 2 0 0 1-.6 1.4l-4.7 4.7a2 2 0 0 1-1.4.6H8.7a2 2 0 0 1-1.4-.6z"/><path d="m15 9-6 6M9 9l6 6"/>',
+  // Arten von Verbrauchern und Prozessen
+  monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+  server: '<rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/>',
+  film: '<rect x="2" y="2" width="20" height="20" rx="2"/><path d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5"/>',
+  media: '<circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4z"/>',
+  code: '<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/>',
+  term: '<path d="m4 17 6-6-6-6M12 19h8"/>',
+  sync: '<path d="M21 12a9 9 0 0 0-15.7-6L3 8M3 3v5h5M3 12a9 9 0 0 0 15.7 6L21 16M16 16h5v5"/>',
+  db: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"/>',
+  activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
 };
+// Symbol je Prozess/Dienst nach Namen; sonst nach Art des Verbrauchers
+const PROC_IC = [[/ffmpeg|handbrake|tdarr|transcod|x26[45]|gst-launch|makemkv/i, 'film'], [/plex|jellyfin|emby|kodi|navidrome/i, 'media'],
+  [/^(python|node|java|php|ruby|perl|dotnet|bun|deno|mono)/i, 'code'], [/smbd|nmbd|nfsd|rpc\.|afpd|wsdd|samba/i, 'folder'],
+  [/nginx|apache|httpd|caddy|traefik|lighttpd|haproxy/i, 'globe'], [/sshd|^bash$|^sh$|^zsh$|tmux|screen|ttyd/i, 'term'],
+  [/rsync|rclone|restic|borg|duplicati|mover|kopia|syncthing|unison|backup/i, 'sync'], [/qemu|libvirt|virtqemud|^kvm/i, 'monitor'],
+  [/docker|containerd|runc|tini/i, 'services'], [/mdrecovery|^md\d|shfs|zfs|btrfs|xfs|smartctl|hdparm|emhttp|unraid/i, 'storage'],
+  [/^k(worker|softirq|swapd|threadd)|^rcu_|^migration|^irq\//i, 'cpu'], [/mysql|mariadb|postgres|redis|mongo|influx|sqlite|clickhouse/i, 'db'],
+  [/^crond?$|systemd|^init$|udevd|rsyslog|dbus|acpid|elogind/i, 'gear']];
+const procIcon = (name) => (PROC_IC.find(([r]) => r.test(name || '')) || [])[1] || null;
+const KIND_IC = { container: 'services', vm: 'monitor', system: 'gear', kernel: 'cpu', host: 'server' };
+const picon = (name) => `<span class="picon" aria-hidden="true">${ico(procIcon(name) || 'activity')}</span>`;
 const ico = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[k] || ''}</svg>`;
 const SEV_IC = { crit: 'xc', warn: 'warn', info: 'info', ok: 'ok' };
 const SEV_TXT = { crit: 'kritisch', warn: 'Warnung', info: 'Hinweis', ok: 'in Ordnung' };
@@ -99,10 +139,13 @@ const setHtml = (el, h) => { if (el && el._h !== h) { el.innerHTML = h; el._h = 
 
 const initials = (name) => { const p = String(name || '?').split(/[\s\-_.]+/).filter(Boolean); return esc((p.length >= 2 ? p[0][0] + p[1][0] : (p[0] || '?').slice(0, 2)).toUpperCase()); };
 const hueOf = (name) => [...(name || '')].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) % 360;
-function avatar(name, icon) {
+function avatar(name, icon, kind) {
   const hue = hueOf(name);
   if (icon && /^https?:\/\//.test(icon) && !S.badIcons.has(icon))
     return `<img src="${esc(icon)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fb="${initials(name)}" data-hue="${hue}">`;
+  // VMs, Unraid-Dienste, Kernel, Host: Symbol statt Initialen
+  const k = kind && kind !== 'container' ? procIcon(name) || KIND_IC[kind] : null;
+  if (k) return `<span class="avatar ic" style="--h:${hue}" title="${esc(KIND[kind] || kind)}">${ico(k)}</span>`;
   return `<span class="avatar" style="--h:${hue}">${initials(name)}</span>`;
 }
 document.addEventListener('error', (e) => {
@@ -369,7 +412,7 @@ function hbars(box, cols, o) {
   if (!box) return;
   const n = cols.length;
   if (box._n !== n) {
-    box._n = n; box._pinned = n - 1; box._shown = n - 1;
+    box._n = n; box._pinned = box._shown = o.pin ?? n - 1;
     box.innerHTML = `<div class="hb"><div class="hb-plot"><div class="hb-axis">${'<div><i></i><span></span></div>'.repeat(5)}</div>
       <div class="hb-avg"><span></span></div>
       <div class="hb-cols" style="--n:${n}" role="group">
@@ -462,44 +505,105 @@ document.addEventListener('pointerover', (e) => {
 });
 
 /* ------------------------------------------------------------------ Bausteine */
+// Bereiche mit data-hold bleiben stehen, solange die Maus darüber ist (oder kurz nach einem Tipp),
+// damit Zeilen und Knöpfe nicht unter dem Zeiger wegspringen. data-grow: Höhe schrumpft erst nach 15 s.
+let lastPointer = 'mouse';
+document.addEventListener('pointermove', (e) => { lastPointer = e.pointerType; }, { passive: true, capture: true });
+document.addEventListener('pointerdown', (e) => {
+  lastPointer = e.pointerType;
+  const h = e.target.closest?.('[data-hold]');
+  if (h && e.pointerType !== 'mouse') { h._holdUntil = Date.now() + 5000; clearTimeout(h._holdT); h._holdT = setTimeout(() => flushSlot(h), 5100); }
+}, true);
+function heldSlot(el) {
+  if (S.force || el.dataset.hold == null || el._h == null) return false;
+  return (lastPointer === 'mouse' && el.matches(':hover')) || Date.now() < (el._holdUntil || 0) || !!el.querySelector(':focus-visible');
+}
+function applySlot(el, html) {
+  el.innerHTML = html; el._h = html; el._pending = null; el.classList.remove('held');
+  if (el.dataset.grow == null) return;
+  el.style.minHeight = '';
+  const h = el.offsetHeight, t = Date.now();
+  if (S.force || h >= (el._minH || 0)) { el._minH = h; el._small = 0; }
+  else if (!el._small) el._small = t;
+  else if (t - el._small > 15000) { el._minH = h; el._small = 0; }
+  el.style.minHeight = `${el._minH}px`;
+}
+function flushSlot(el) { if (el._pending != null && !heldSlot(el)) applySlot(el, el._pending); }
 function setSlot(name, html) {
   const el = document.querySelector(`#page [data-slot="${name}"]`);
-  if (el && el._h !== html) { el.innerHTML = html; el._h = html; }
+  if (!el || el._h === html) return;
+  if (heldSlot(el)) {
+    el._pending = html; el.classList.add('held');
+    if (!el._holdInit) { el._holdInit = true; el.addEventListener('mouseleave', () => flushSlot(el)); el.addEventListener('focusout', () => setTimeout(() => flushSlot(el), 0)); }
+    return;
+  }
+  applySlot(el, html);
 }
-const btn = (act, label, d, cls = '') => `<button class="btn xs ${cls}" data-act="${act}" ${Object.entries(d).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')}>${esc(label)}</button>`;
+// Aktualisierung, die der Nutzer selbst ausgelöst hat (Zeile aufklappen, Filter): sofort zeigen
+function forceUpdate() { if (!S.snap) return; S.force = true; try { PAGES[S.page].update(S.snap); } finally { S.force = false; } }
+
+// Stabile Reihenfolge: neu sortiert wird nur alle 10 s; Neues kommt unten dazu,
+// Verschwundenes bleibt 20 s ausgegraut stehen, statt die Liste nachrutschen zu lassen.
+const ST = {};
+function sticky(key, items, idf, score, { every = 10, linger = 20 } = {}) {
+  const st = ST[key] || (ST[key] = { order: [], ts: 0, seen: new Map() });
+  const t = now(), cur = new Map();
+  for (const it of items) { const k = idf(it); cur.set(k, it); st.seen.set(k, { t, it }); }
+  for (const [k, v] of st.seen) if (!cur.has(k) && t - v.t > linger) st.seen.delete(k);
+  const val = (k) => cur.get(k) || { ...st.seen.get(k).it, _stale: true };
+  const sc = (k) => (cur.has(k) ? score(cur.get(k)) : -1e12);
+  let ids;
+  if (S.force || !st.order.length || t - st.ts >= every) { ids = [...st.seen.keys()].sort((a, b) => sc(b) - sc(a)); st.ts = t; }
+  else {
+    const known = new Set(st.order);
+    ids = st.order.filter((k) => st.seen.has(k)).concat([...st.seen.keys()].filter((k) => !known.has(k)).sort((a, b) => sc(b) - sc(a)));
+  }
+  st.order = ids;
+  return ids.map(val);
+}
+
+const dattrs = (d) => Object.entries(d).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ');
+const btn = (act, label, d, cls = '') => `<button class="btn xs ${cls}" data-act="${act}" ${dattrs(d)}>${esc(label)}</button>`;
+// Symbol-Knopf; mit text wird die Beschriftung neben dem Symbol gezeigt (Karten), sonst nur als Tooltip (Tabellen)
+const ibtn = (act, icon, label, d, cls = '', text = '') =>
+  `<button type="button" class="btn xs ${text ? '' : 'icon'} ${cls}" data-act="${act}" aria-label="${esc(label)}" ${text ? '' : `data-tip="${esc(label)}"`} ${dattrs(d)}>${ico(icon)}${text ? `<span>${esc(text)}</span>` : ''}</button>`;
 
 function containerBtns(c, opts = {}) {
   if (!c) return '';
-  const d = { id: c.id, name: c.name || '' };
-  let h = '';
+  const d = { id: c.id, name: c.name || '' }, F = !!opts.full;
+  const b = (act, icon, label, cls = '', extra = {}) => ibtn(act, icon, label, { ...d, ...extra }, cls, F ? label : '');
+  const links = (opts.webui ? webuiLink(c) : '') + (opts.logs !== false ? b('c:logs', 'logs', 'Logs') : '');
+  let lim = '', run = '';
   if (S.snap?.actions_enabled && !c.self) {
     if (c.state === 'running') {
-      h += c.nano_cpus ? btn('c:unlimit', `Limit ${n1(c.nano_cpus / 1e9)} Kerne aufheben`, d, 'on') : btn('c:limit', 'CPU begrenzen', d);
-      h += c.mem_limit_cfg > 0 ? btn('c:memunlimit', `RAM-Limit ${fmtB(c.mem_limit_cfg)} aufheben`, d, 'on')
-        : btn('c:memlimit', 'RAM begrenzen', { ...d, mem: c.mem || 0 });
-      h += btn('c:pause', 'Pausieren', d) + btn('c:restart', 'Neustart', d) + btn('c:stop', 'Stoppen', d, 'danger');
-    } else if (c.state === 'paused') h += btn('c:unpause', 'Fortsetzen', d);
-    else h += btn('c:start', 'Starten', d);
+      // aktive Limits zeigen ihren Wert immer, damit man sie ohne Tooltip sieht
+      lim += c.nano_cpus ? ibtn('c:unlimit', 'gauge', `CPU-Limit ${n1(c.nano_cpus / 1e9)} Kerne aufheben`, d, 'on', `${n1(c.nano_cpus / 1e9)} K`)
+        : b('c:limit', 'gauge', 'CPU begrenzen');
+      lim += c.mem_limit_cfg > 0 ? ibtn('c:memunlimit', 'ram', `RAM-Limit ${fmtB(c.mem_limit_cfg)} aufheben`, d, 'on', fmtB(c.mem_limit_cfg, 0))
+        : b('c:memlimit', 'ram', 'RAM begrenzen', '', { mem: c.mem || 0 });
+      run += b('c:pause', 'pause', 'Pausieren') + b('c:restart', 'restart', 'Neu starten') + b('c:stop', 'stop', 'Stoppen', 'danger');
+    } else if (c.state === 'paused') run += b('c:unpause', 'play', 'Fortsetzen', 'go');
+    else run += b('c:start', 'play', 'Starten', 'go');
   }
-  if (opts.logs !== false) h += btn('c:logs', 'Logs', d);
-  return h;
+  return [links, lim, run].filter(Boolean).map((x) => `<span class="bgrp">${x}</span>`).join('');
 }
 // Muss zur Liste PROTECTED in main.py passen: diese Dienste lassen sich nur drosseln, nicht beenden
 const PROTECTED = new Set(['init', 'systemd', 'emhttpd', 'shfs', 'dockerd', 'containerd', 'nginx', 'php-fpm', 'sshd', 'unraidd',
   'mdrecoveryd', 'udevd', 'rsyslogd', 'libvirtd', 'smbd', 'nmbd', 'kthreadd', 'containerd-shim-runc-v2']);
-function procBtns(p, { kill = true } = {}) {
+function procBtns(p, { kill = true, full = false, who = '' } = {}) {
   if (!S.snap?.actions_enabled || !p || !p.pid || p.kthread || p.self) return '';
   const name = p.name || p.proc || '';
   const d = { pid: p.pid, ctime: p.ctime ?? '', name };
-  let h = p.nice >= 19 ? btn('p:unthrottle', 'Priorität normal', d, 'on') : btn('p:throttle', 'Drosseln', d);
-  if (!PROTECTED.has(name)) h += btn('p:term', 'Beenden', d) + (kill ? btn('p:kill', 'Kill', d, 'danger') : '');
-  return h;
+  const b = (act, icon, label, cls = '') => ibtn(act, icon, label, d, cls, full ? label : '');
+  let h = p.nice >= 19 ? b('p:unthrottle', 'snail', 'Priorität wieder normal', 'on') : b('p:throttle', 'snail', who ? `${who} drosseln` : 'Drosseln');
+  if (!PROTECTED.has(name)) h += b('p:term', 'quit', who ? `${who} beenden` : 'Beenden') + (kill ? b('p:kill', 'kill', 'Hart beenden (Kill)', 'danger') : '');
+  return `<span class="bgrp">${h}</span>`;
 }
 function webuiLink(c) {
   if (!c.webui || c.state !== 'running') return '';
   const url = c.webui.replace('[IP]', location.hostname).replace(/\[PORT:(\d+)\]/, '$1');
   if (!/^https?:\/\//.test(url)) return '';
-  return `<a class="btn xs" href="${esc(url)}" target="_blank" rel="noopener">WebUI</a>`;
+  return `<a class="btn xs icon" href="${esc(url)}" target="_blank" rel="noopener" aria-label="WebUI öffnen" data-tip="WebUI öffnen">${ico('ext')}</a>`;
 }
 function insightHtml(i, idx) {
   const key = 'ins:' + i.title;
@@ -514,9 +618,9 @@ function insightHtml(i, idx) {
   let acts = '';
   if (i.container && !i.container.self) acts += containerBtns({ ...i.container, name: i.group_name }, { logs: true });
   if (i.pid && i.group_kind !== 'kernel' && !(i.container && i.container.self))
-    acts += procBtns({ pid: i.pid, ctime: i.ctime, name: i.proc, nice: 0 }, { kill: false }).replace('>Drosseln<', `>${esc(i.proc)} drosseln<`).replace('>Beenden<', `>${esc(i.proc)} beenden<`);
-  if (i.link) acts += `<button class="btn xs" data-go="${esc(i.link)}">Details</button>`;
-  return `<div class="insight">${sevHtml(i.severity)}
+    acts += procBtns({ pid: i.pid, ctime: i.ctime, name: i.proc, nice: 0 }, { kill: false, full: true, who: i.proc });
+  if (i.link) acts += `<button class="btn xs" data-go="${esc(i.link)}">Details ${ico('right')}</button>`;
+  return `<div class="insight${i._stale ? ' stale' : ''}">${sevHtml(i.severity)}
     <div class="head"><b>${esc(i.title)}</b>${chips.join('')}</div>
     <div class="detail">${esc(i.detail)}</div>${prog}
     ${i.tip ? `<details data-key="${esc(key)}" ${S.open.has(key) ? 'open' : ''}><summary>Was kann ich tun?</summary><p>${esc(i.tip)}</p></details>` : ''}
@@ -527,6 +631,7 @@ document.addEventListener('toggle', (e) => {
   if (e.target.open) S.open.add(k); else S.open.delete(k);
 }, true);
 
+const gscore = (g) => g.cpu + (g.read_bps + g.write_bps) / 4e7;
 function groupTable(groups, { limit = 14, showActions = true } = {}) {
   if (!groups.length) return '<div class="empty">Keine Daten</div>';
   const pw = groups.some((g) => g.power_w != null);
@@ -534,8 +639,8 @@ function groupTable(groups, { limit = 14, showActions = true } = {}) {
   for (const g of groups.slice(0, limit)) {
     const open = S.open.has('g:' + g.key);
     const why = (g.explanations || []).map((e) => e.title).slice(0, 2).join(' · ');
-    h += `<tr class="click" data-toggle="g:${esc(g.key)}">
-      <td><div class="name">${avatar(g.name, g.icon)}<span class="t"><b>${esc(g.name)}</b></span>${tag(KIND[g.kind] || g.kind)}${g.gpu ? tag('GPU', 'info') : ''}</div></td>
+    h += `<tr class="click${g._stale ? ' stale' : ''}" data-toggle="g:${esc(g.key)}">
+      <td><div class="name"><span class="chev${open ? ' open' : ''}" aria-hidden="true">${ico('chevr')}</span>${avatar(g.name, g.icon, g.kind)}<span class="t"><b>${esc(g.name)}</b></span>${tag(KIND[g.kind] || g.kind)}${g.gpu ? tag('GPU', 'info') : ''}</div></td>
       <td><div class="cell-bar">${bar(g.cpu * 1.0, lvl(g.cpu, 15, 40))}<span class="num small" style="min-width:92px">${n1(g.cpu)} % · ${n1(g.cpu_cores)} K</span></div></td>
       <td class="r">${fmtB(g.mem)}</td><td class="r">${g.read_bps > 1024 ? fmtRate(g.read_bps) : '–'}</td><td class="r">${g.write_bps > 1024 ? fmtRate(g.write_bps) : '–'}</td>
       <td class="r small">${g.net_rx_bps != null ? fmtBits(g.net_rx_bps) + ' / ' + fmtBits(g.net_tx_bps) : '–'}</td>
@@ -544,7 +649,7 @@ function groupTable(groups, { limit = 14, showActions = true } = {}) {
       ${showActions ? `<td><div class="btns">${g.container ? containerBtns({ ...g.container, name: g.name }, { logs: false }) : ''}</div></td>` : ''}</tr>`;
     if (open) {
       const ps = g.procs || [];
-      h += ps.length ? ps.map((p) => `<tr class="sub"><td colspan="2"><div class="name"><span class="mono">${p.pid}</span><b>${esc(p.name)}</b></div><div class="cmd" title="${esc(p.cmd)}">${esc(p.cmd)}</div></td>
+      h += ps.length ? ps.map((p) => `<tr class="sub"><td colspan="2"><div class="name">${picon(p.name)}<b>${esc(p.name)}</b><span class="mono muted small">${p.pid}</span></div><div class="cmd" title="${esc(p.cmd)}">${esc(p.cmd)}</div></td>
         <td class="r">${fmtB(p.mem)}</td><td class="r">${fmtRate(p.read_bps)}</td><td class="r">${fmtRate(p.write_bps)}</td>
         <td class="r small">${n1(p.cpu)} % (1 Kern = 100)</td>${pw ? '<td></td>' : ''}<td class="small">${p.eta && p.eta.progress != null ? `${esc(p.eta.file)} · ${n1(p.eta.progress)} %${p.eta.eta_s ? ' · noch ' + fmtDur(p.eta.eta_s) : ''}` : ''}</td>
         ${showActions ? `<td><div class="btns">${procBtns(p)}</div></td>` : ''}</tr>`).join('')
@@ -569,7 +674,7 @@ PAGES.overview = {
       <div class="panel s8"><div class="panel-h">Letzte 24 Stunden <span class="note" data-slot="hbnote"></span><span class="right">${seg('hbm', [['cpu', 'CPU'], ['pw', 'Strom']], S.hbMetric)}</span></div>
         <div data-slot="hb"><div class="empty">lade Verlauf…</div></div></div>
     </div>
-    <div class="panel mb"><div class="panel-h">Was passiert gerade – und warum? <span class="note" data-slot="inote"></span></div><div class="insights cols" data-slot="insights"></div></div>
+    <div class="panel mb"><div class="panel-h">Was passiert gerade – und warum? <span class="note" data-slot="inote"></span></div><div class="insights cols" data-slot="insights" data-hold data-grow></div></div>
     <div class="grid g12 mb">
       <div class="panel s5"><div class="panel-h">Wer zieht gerade CPU? ${info('Anteile an der gesamten CPU-Leistung. Der graue Rest ist frei.')}</div><div data-slot="donut"></div></div>
       <div class="panel s7"><div class="panel-h">Last nach Tageszeit ${info('Durchschnittliche CPU-Last der letzten 7 Tage – zeigt, wann Plex, Backups, Mover & Co. laufen.')}<span class="heat-legend" aria-hidden="true">wenig ${[0, 1, 2, 3, 4].map((l) => `<i style="background:var(--heat-${l})"></i>`).join('')} viel</span></div>
@@ -578,7 +683,7 @@ PAGES.overview = {
     <div class="panel mb"><div class="panel-h">Live <span class="note">letzte 10 Minuten</span><span class="right">${seg('live', [['cpu', 'CPU'], ['pw', 'Strom'], ['net', 'Netzwerk']], S.live)}</span></div>
       <canvas class="chart tall" id="ch-o-live"></canvas><div data-slot="livelegend"></div></div>
     <div class="panel"><div class="panel-h">Wer verbraucht gerade was? <span class="note">Zeile anklicken → Prozesse, Restzeit & Eingriffe</span>
-      <span class="right">${seg('scope', [['all', 'Alle'], ['container', 'Docker'], ['vm', 'VMs'], ['system', 'System']], S.scope)}</span></div><div data-slot="consumers"></div></div>`,
+      <span class="right">${seg('scope', [['all', 'Alle'], ['container', 'Docker'], ['vm', 'VMs'], ['system', 'System']], S.scope)}</span></div><div data-slot="consumers" data-hold data-grow></div></div>`,
   init() { this.loadHist(); S.timer = setInterval(() => this.loadHist(), 300000); },
   async loadHist() {
     try {
@@ -623,7 +728,8 @@ PAGES.overview = {
     const t = sens.cpu_temp, crit = sens.cpu_crit || 100;
     const old = b.length > 40 ? b.slice(0, 15) : null, avgOld = (k) => (old ? old.reduce((a, x) => a + (x[k] || 0), 0) / old.length : null);
     const sample = (k, n) => { if (!b.length) return Array(n).fill(0); const st = Math.max(1, Math.floor(b.length / n)); const out = []; for (let i = n - 1; i >= 0; i--) { const sl = b.slice(Math.max(0, b.length - (i + 1) * st), b.length - i * st); out.push(sl.length ? sl.reduce((a, x) => a + (x[k] || 0), 0) / sl.length : 0); } return out; };
-    const watts = pw.ups?.watts ?? pw.cpu_package, wkey = pw.ups?.watts != null ? 'ups' : 'pkg';
+    const watts = pw.ups?.watts ?? pw.est_total_w ?? pw.cpu_package, wkey = pw.ups?.watts != null ? 'ups' : 'pkg';
+    const wextra = pw.ups?.watts == null && pw.est_total_w != null ? pw.extra_w || 0 : 0;
     const rxM = s.net.rx_bps * 8 / 1e6, big = rxM >= 1000;
     const vs = 'im Vergleich zu vor ~10 Minuten';
     tiles('tiles', [
@@ -632,9 +738,9 @@ PAGES.overview = {
         alarm: cpu.throttling || (t != null && t >= crit - 3), viz: { type: 'spark', values: sample('cpu', 8) }, more: 'Kerne & Temperatur', go: 'cpu' },
       { id: 'mem', tone: 'mint', label: 'Arbeitsspeicher', tip: 'Belegter RAM inkl. Docker. ZFS-ARC zählt als frei, weil er bei Bedarf schrumpft.', value: mem.percent, fmt: n0, unit: '%',
         sub: `<span>${fmtB(mem.used)} von ${fmtB(mem.total)}</span>`, alarm: mem.percent >= 90, viz: { type: 'ring', value: mem.percent }, more: 'Prozesse', go: 'processes' },
-      { id: 'pw', tone: 'lemon', label: 'Stromverbrauch', tip: pw.ups?.watts != null ? 'Gesamtverbrauch laut USV.' : 'Nur der Prozessor (Intel RAPL). Gesamtverbrauch gibt es mit einer USV.', value: watts, fmt: n0, unit: ' W',
+      { id: 'pw', tone: 'lemon', label: 'Stromverbrauch', tip: pw.ups?.watts != null ? 'Gesamtverbrauch laut USV.' : wextra ? `Geschätzt: Prozessor (gemessen) + ${n0(wextra)} W für Platten, Mainboard und Netzteil (Einstellungen → Strom).` : 'Nur der Prozessor (Intel RAPL). Gesamtverbrauch gibt es mit einer USV, oder trag unter Einstellungen → Strom den restlichen Verbrauch ein.', value: watts, fmt: n0, unit: ' W',
         sub: `${delta(old && watts != null ? watts - avgOld(wkey) : null, ' W', vs)}<span>${watts != null ? money((watts * 24) / 1000 * (s.price_kwh || 0.3)) + '/Tag' : 'keine Messung'}</span>`,
-        viz: { type: 'bars', values: sample(wkey, 5) }, more: 'Strom & Sensoren', go: 'power' },
+        viz: { type: 'bars', values: sample(wkey, 5).map((v) => v + wextra) }, more: 'Strom & Kosten', go: 'power' },
       { id: 'net', tone: 'coral', label: 'Netzwerk ↓', tip: 'Empfangen über alle echten Netzwerkkarten. Darunter: gesendet.', value: big ? rxM / 1000 : rxM, fmt: big ? (v) => n1(v, 2) : (v) => (v < 10 ? n1(v) : n0(v)), unit: big ? ' Gbit/s' : ' Mbit/s',
         sub: `<span>↑ ${fmtBits(s.net.tx_bps)}</span>`, viz: { type: 'eq', values: [...Array(Math.max(0, 10 - b.length)).fill(0), ...b.slice(-10).map((x) => x.rx || 0)] }, more: 'Netzwerk & Internet', go: 'network' },
     ]);
@@ -652,7 +758,9 @@ PAGES.overview = {
       row('security', 'security', nc ? 'crit' : nw ? 'warn' : 'ok', 'Sicherheit', `${nc} kritisch · ${nw} Warnungen`, sec.score != null ? `${sec.score}/100` : '…'),
     ].join(''));
 
-    setSlot('insights', (s.insights || []).map(insightHtml).join('') || '<div class="empty">Alles ruhig – nichts Auffälliges.</div>');
+    const SEVO = { crit: 3, warn: 2, info: 1, ok: 0 };
+    const insl = sticky('ins', s.insights || [], (i) => i.group || i.title.replace(/[\d.,]+/g, '#'), (i) => (SEVO[i.severity] ?? 1) * 1000 + (i.cpu || 0), { linger: 0 });
+    setSlot('insights', insl.map(insightHtml).join('') || '<div class="empty">Alles ruhig – nichts Auffälliges.</div>');
     const ins = s.insights || [], ic = ins.filter((i) => i.severity === 'crit').length;
     setSlot('inote', ins.length ? `${ins.length} Erklärungen${ic ? ` · ${ic} kritisch` : ''}` : '');
 
@@ -669,7 +777,7 @@ PAGES.overview = {
     setSlot('livelegend', legend(ser.filter((x) => x.data.some((p) => p[1] != null)).map((x) => [x.label, x.color])));
 
     const sc = S.scope, kinds = { container: ['container'], vm: ['vm'], system: ['system', 'kernel', 'host'] }[sc];
-    setSlot('consumers', groupTable(s.groups.filter((g) => (kinds ? kinds.includes(g.kind) : true) && (g.cpu >= 0.05 || g.read_bps + g.write_bps > 1e5 || (kinds && g.kind !== 'kernel')))));
+    setSlot('consumers', groupTable(sticky('cons:' + sc, s.groups.filter((g) => (kinds ? kinds.includes(g.kind) : true) && (g.cpu >= 0.05 || g.read_bps + g.write_bps > 1e5 || (kinds && g.kind !== 'kernel'))), (g) => g.key, gscore)));
   },
 };
 
@@ -680,7 +788,7 @@ PAGES.cpu = {
     <div class="grid g2 mb"><div class="panel"><h2>Kerne</h2><div class="cores" data-slot="cores"></div></div>
       <div class="panel"><h2>Verlauf (10 min)</h2><canvas class="chart tall" id="ch-c-cpu"></canvas>${legend([['CPU %', COL.cpu], ['IO-Wait %', COL.io], ['Temp °C', COL.temp]])}
       <canvas class="chart" id="ch-c-pw" style="margin-top:12px"></canvas>${legend([['CPU-Paket W', COL.pkg]])}</div></div>
-    <div class="panel"><h2>CPU-Verbraucher</h2><div data-slot="top"></div></div>`,
+    <div class="panel"><h2>CPU-Verbraucher</h2><div data-slot="top" data-hold data-grow></div></div>`,
   update(s) {
     const c = s.cpu, t = s.sensors.cpu_temp, crit = s.sensors.cpu_crit || 100;
     setSlot('head', `<div class="panel-h">${esc(s.host.cpu_model || 'CPU')}</div><div class="stat-row">
@@ -708,23 +816,23 @@ PAGES.cpu = {
     chart('ch-c-cpu', { max: 100, span: 600 })?.set([{ label: 'CPU %', color: COL.cpu, data: b.map((x) => [x.t, x.cpu]), fill: true },
       { label: 'IO-Wait %', color: COL.io, data: b.map((x) => [x.t, x.iowait]) }, { label: 'Temp °C', color: COL.temp, data: b.map((x) => [x.t, x.temp]) }]);
     chart('ch-c-pw', { span: 600, fmt: (v) => n0(v) + ' W' })?.set([{ label: 'CPU-Paket', color: COL.pkg, data: b.map((x) => [x.t, x.pkg]), fill: true }]);
-    setSlot('top', groupTable(s.groups.filter((g) => g.cpu >= 0.05), { limit: 20 }));
+    setSlot('top', groupTable(sticky('cpu', s.groups.filter((g) => g.cpu >= 0.05), (g) => g.key, gscore), { limit: 20 }));
   },
 };
 
 PAGES.services = {
   title: 'Dienste & Docker',
   sub: 'Container, VMs und Unraid-Dienste – mit Eingriffsmöglichkeit.',
-  mount: () => `<div class="panel mb"><div class="panel-h">Docker-Container <span class="right muted small" data-slot="csum"></span></div><div data-slot="containers"></div></div>
-    <div class="grid g2"><div class="panel"><h2>Virtuelle Maschinen</h2><div data-slot="vms"></div></div>
-    <div class="panel"><h2>Unraid-Dienste, Kernel & Host-Prozesse</h2><div data-slot="sys"></div></div></div>`,
+  mount: () => `<div class="panel mb"><div class="panel-h">Docker-Container <span class="right muted small" data-slot="csum"></span></div><div data-slot="containers" data-hold></div></div>
+    <div class="grid g2"><div class="panel"><h2>Virtuelle Maschinen</h2><div data-slot="vms" data-hold data-grow></div></div>
+    <div class="panel"><h2>Unraid-Dienste, Kernel & Host-Prozesse</h2><div data-slot="sys" data-hold data-grow></div></div></div>`,
   update(s) {
     const cs = s.containers || [];
     if (s.docker_error) { setSlot('containers', `<div class="empty">${esc(s.docker_error)}</div>`); }
     else {
       const thr = s.cpu.threads || 1, now_ = now();
       let h = `<div class="tbl-wrap"><table><thead><tr><th></th><th>Container</th><th>CPU</th><th class="r">RAM</th><th class="r">Netz ↓ / ↑</th><th class="r">Disk L / S</th><th class="r">Läuft seit</th><th>Hinweise</th><th>Aktionen</th></tr></thead><tbody>`;
-      for (const c of cs) {
+      for (const c of sticky('ctr', cs, (x) => x.id, (x) => (x.state === 'running' ? 1e4 : 0) + x.cpu, { linger: 0 })) {
         const run = c.state === 'running';
         const hints = [];
         if (c.health) hints.push(tag(c.health, c.health === 'healthy' ? 'ok' : c.health === 'unhealthy' ? 'crit' : 'warn'));
@@ -746,15 +854,15 @@ PAGES.services = {
           <td class="r small">${run && c.network_mode !== 'host' ? fmtBits(c.net_rx_bps) + ' / ' + fmtBits(c.net_tx_bps) : run ? '<span class="muted">Host-Netz</span>' : '–'}</td>
           <td class="r small">${run ? fmtRate(c.blk_r_bps) + ' / ' + fmtRate(c.blk_w_bps) : '–'}</td>
           <td class="r small">${run && c.started_at ? fmtDur(now_ - c.started_at) : '–'}</td>
-          <td>${hints.join(' ')}</td><td><div class="btns">${webuiLink(c)}${containerBtns(c)}</div></td></tr>`;
+          <td>${hints.join(' ')}</td><td><div class="btns">${containerBtns(c, { webui: true })}</div></td></tr>`;
       }
       h += '</tbody></table></div>';
       setSlot('containers', cs.length ? h : '<div class="empty">Keine Container gefunden</div>');
       const r = cs.filter((c) => c.state === 'running').length;
       setSlot('csum', `${r} laufen · ${cs.length - r} gestoppt · CPU-Werte in % der gesamten CPU (K = Kerne)`);
     }
-    setSlot('vms', groupTable(s.groups.filter((g) => g.kind === 'vm'), { limit: 20 }).replace('Keine Daten', 'Keine laufenden VMs'));
-    setSlot('sys', groupTable(s.groups.filter((g) => ['system', 'kernel', 'host'].includes(g.kind) && (g.cpu >= 0.05 || g.read_bps + g.write_bps > 1e5)), { limit: 25 }));
+    setSlot('vms', groupTable(sticky('vms', s.groups.filter((g) => g.kind === 'vm'), (g) => g.key, gscore), { limit: 20 }).replace('Keine Daten', 'Keine laufenden VMs'));
+    setSlot('sys', groupTable(sticky('sys', s.groups.filter((g) => ['system', 'kernel', 'host'].includes(g.kind) && (g.cpu >= 0.05 || g.read_bps + g.write_bps > 1e5)), (g) => g.key, gscore), { limit: 25 }));
   },
 };
 
@@ -762,11 +870,12 @@ PAGES.processes = {
   title: 'Prozesse',
   sub: 'Alles, was gerade läuft. 100 % CPU = ein voller Kern.',
   mount: () => `<div class="panel"><div class="panel-h">Prozesse <span class="right"><input type="text" id="proc-q" placeholder="Suchen (Name, Befehl, Container)…" value="${esc(S.procQ)}" style="width:280px">
+    ${seg('psort', [['cpu', 'CPU'], ['mem', 'RAM'], ['io', 'Disk'], ['name', 'Name']], S.procSort)}
     <button class="btn small ${S.allProcs ? 'on' : ''}" id="proc-all">${S.allProcs ? 'Alle (live: Top 80)' : 'Alle laden'}</button></span></div>
     <div class="muted small" style="margin-bottom:8px">CPU: 100 % = ein voller Kern. „Drosseln“ setzt niedrigste CPU- und Festplatten-Priorität (der Prozess läuft weiter, bremst aber nichts mehr aus).</div>
-    <div data-slot="procs"></div></div>`,
+    <div data-slot="procs" data-hold data-grow></div></div>`,
   init() {
-    $('#proc-q').addEventListener('input', (e) => { S.procQ = e.target.value; PAGES.processes.update(S.snap); });
+    $('#proc-q').addEventListener('input', (e) => { S.procQ = e.target.value; forceUpdate(); });
     $('#proc-all').addEventListener('click', async () => {
       if (S.allProcs) { S.allProcs = null; } else { S.allProcs = await api('/api/processes'); }
       render();
@@ -776,11 +885,14 @@ PAGES.processes = {
     const q = S.procQ.toLowerCase();
     let ps = S.allProcs || s.procs;
     if (q) ps = ps.filter((p) => (p.name + ' ' + p.cmd + ' ' + (p.group_name || '')).toLowerCase().includes(q));
+    const so = S.procSort;
+    if (so === 'name') ps = [...ps].sort((a, b) => a.name.localeCompare(b.name, 'de') || a.pid - b.pid);
+    else ps = sticky('proc:' + so + ':' + q, ps, (x) => x.pid, so === 'mem' ? (x) => x.mem : so === 'io' ? (x) => x.read_bps + x.write_bps : (x) => x.cpu + (x.read_bps + x.write_bps) / 5e6);
     const now_ = now();
     let h = `<div class="tbl-wrap"><table><thead><tr><th class="r">PID</th><th>Prozess</th><th>Gehört zu</th><th class="r">CPU</th><th class="r">RAM</th><th class="r">Lesen</th><th class="r">Schreiben</th><th class="r">Nice</th><th class="r">Läuft seit</th><th>Fortschritt</th><th></th></tr></thead><tbody>`;
     for (const p of ps.slice(0, 300)) {
       const e = p.eta;
-      h += `<tr><td class="r mono">${p.pid}</td><td><b>${esc(p.name)}</b><div class="cmd" title="${esc(p.cmd)}">${esc(p.cmd)}</div></td>
+      h += `<tr class="${p._stale ? 'stale' : ''}"><td class="r mono">${p.pid}</td><td><div class="name">${picon(p.name)}<b>${esc(p.name)}</b></div><div class="cmd" title="${esc(p.cmd)}">${esc(p.cmd)}</div></td>
         <td class="small">${esc(p.group_name || '')}</td><td class="r"><span class="pct ${lvl(p.cpu, 50, 100)}" style="width:auto">${n1(p.cpu)} %</span></td>
         <td class="r">${fmtB(p.mem)}</td><td class="r small">${p.read_bps ? fmtRate(p.read_bps) : '–'}</td><td class="r small">${p.write_bps ? fmtRate(p.write_bps) : '–'}</td>
         <td class="r">${p.nice ?? ''}</td><td class="r small">${p.ctime ? fmtDur(now_ - p.ctime) : ''}</td>
@@ -1104,17 +1216,33 @@ PAGES.power = {
   title: 'Strom & Sensoren',
   sub: 'Verbrauch, Kosten, Temperaturen und Lüfter.',
   mount: () => `<div class="grid kpis" data-slot="pkpi"></div>
+    <div class="panel mb"><div class="panel-h">Stromkosten ${info('Aus den gespeicherten Stundenwerten. Laufende Zeiträume: bisher angefallen, darunter die Hochrechnung bis zum Ende.')}<span class="right"><a class="btn small" href="#stats">${ico('stats')} Auswertung</a></span></div><div class="cost-grid" data-slot="costs"><div class="empty">lade…</div></div><div class="muted small" data-slot="costnote"></div></div>
     <div class="panel mb"><div class="panel-h">Strompreis ${info('Grundlage für alle Kosten in NAS Pulse. Schweiz: offizieller Tarif deiner Gemeinde von der ElCom.')}<span class="right" data-slot="ttag"></span></div><div data-slot="tariff" class="t-box"><div class="empty">lade…</div></div></div>
     <div class="grid g2 mb"><div class="panel"><h2>Strom (10 min)</h2><canvas class="chart tall" id="ch-p-pw"></canvas>${legend([['CPU-Paket W', COL.pkg], ['Gesamt (USV) W', COL.ups]])}<div data-slot="zones"></div></div>
-    <div class="panel"><h2>Wer verbraucht wie viel Strom? (geschätzt)</h2><div data-slot="pgroups"></div></div></div>
+    <div class="panel"><h2>Wer verbraucht wie viel Strom? (geschätzt)</h2><div data-slot="pgroups" data-hold data-grow></div></div></div>
     <div class="panel mb"><h2>Temperaturen</h2><div data-slot="temps"></div></div>
     <div class="grid g2"><div class="panel"><h2>Lüfter</h2><div data-slot="fans"></div></div><div class="panel"><h2>Grafik (GPU / iGPU)</h2><div data-slot="gpus"></div></div></div>`,
-  init() { TARIFF.open = false; TARIFF.bind($('#page')); TARIFF.load(); },
+  init() { TARIFF.open = false; TARIFF.bind($('#page')); TARIFF.load(); this.costs(); S.timer = setInterval(() => this.costs(), 60000); },
+  async costs() {
+    try {
+      const r = await api('/api/stats/summary');
+      if (S.page !== 'power') return;
+      const cur = r.currency || CUR(), m = (v) => (v == null ? '–' : `${n1(v, 2)} ${cur}`);
+      const names = { day: 'Heute', week: 'Diese Woche', month: 'Diesen Monat', year: 'Dieses Jahr' };
+      setSlot('costs', ['day', 'week', 'month', 'year'].map((k) => { const x = r[k];
+        return `<button type="button" class="cost" data-act="st:open" data-p="${k}"><span class="l">${names[k]}</span><b>${m(x.cost)}</b>
+          <span class="s">${x.kwh != null ? n1(x.kwh, x.kwh < 10 ? 2 : 1) + ' kWh' : 'noch keine Daten'}</span>
+          ${x.forecast ? `<span class="s">Hochrechnung ${m(x.forecast.cost)}</span>` : ''}</button>`; }).join(''));
+      const src = r.year.source;
+      setSlot('costnote', src === 'ups' ? 'Gemessen von der USV.' : src === 'pkg' ? (r.extra_w ? `Prozessor gemessen + ${n0(r.extra_w)} W restlicher Verbrauch (Einstellungen → Strom).`
+        : 'Nur der Prozessor ist gemessen – Platten, Mainboard und Netzteil fehlen. Unter Einstellungen → Strom „Restlicher Verbrauch“ eintragen, dann stimmen die Kosten besser.') : '');
+    } catch (e) { console.warn(e); }
+  },
   update(s) {
     const pw = s.power, ups = pw.ups, price = s.price_kwh || 0.3;
-    const total = ups?.watts;
+    const total = ups?.watts ?? pw.est_total_w;
     const k = [];
-    k.push(`<div class="kpi"><div class="lbl">Gesamtverbrauch</div><div class="val">${total != null ? n0(total) + '<small> W</small>' : '–'}</div><div class="sub">${total != null ? 'gemessen von der USV' : 'nur mit USV (apcupsd/NUT) messbar'}</div></div>`);
+    k.push(`<div class="kpi"><div class="lbl">Gesamtverbrauch</div><div class="val">${total != null ? n0(total) + '<small> W</small>' : '–'}</div><div class="sub">${ups?.watts != null ? 'gemessen von der USV' : total != null ? `geschätzt: CPU + ${n0(pw.extra_w)} W Rest` : 'nur mit USV messbar oder Rest unter Einstellungen → Strom eintragen'}</div></div>`);
     if (total != null) {
       k.push(`<div class="kpi"><div class="lbl">Kosten / Tag</div><div class="val">${n1((total * 24) / 1000 * price, 2)}<small> ${CUR()}</small></div><div class="sub">${n1((total * 24) / 1000, 2)} kWh · ${money(price, 3)}/kWh</div></div>`);
       k.push(`<div class="kpi"><div class="lbl">Kosten / Jahr</div><div class="val">${n0((total * 24 * 365) / 1000 * price)}<small> ${CUR()}</small></div><div class="sub">bei gleichbleibender Last</div></div>`);
@@ -1125,9 +1253,9 @@ PAGES.power = {
     const b = S.buf;
     chart('ch-p-pw', { span: 600, fmt: (v) => n0(v) + ' W' })?.set([{ label: 'CPU-Paket', color: COL.pkg, data: b.map((x) => [x.t, x.pkg]), fill: true }, { label: 'Gesamt', color: COL.ups, data: b.map((x) => [x.t, x.ups]) }]);
     setSlot('zones', pw.zones?.length ? `<div class="kv" style="margin-top:10px">${pw.zones.map((z) => `<div>RAPL ${esc(z.name)}</div><div>${n1(z.watts)} W</div>`).join('')}</div>` : '');
-    const gs = s.groups.filter((g) => (g.power_w || 0) >= 0.1).sort((a, b2) => b2.power_w - a.power_w);
+    const gs = sticky('pw', s.groups.filter((g) => (g.power_w || 0) >= 0.1), (g) => g.key, (g) => g.power_w);
     const maxw = Math.max(1, ...gs.map((g) => g.power_w));
-    setSlot('pgroups', gs.length ? `<table><tbody>${gs.slice(0, 14).map((g) => `<tr><td><div class="name">${avatar(g.name, g.icon)}<b class="t">${esc(g.name)}</b></div></td>
+    setSlot('pgroups', gs.length ? `<table><tbody>${gs.slice(0, 14).map((g) => `<tr class="${g._stale ? 'stale' : ''}"><td><div class="name">${avatar(g.name, g.icon, g.kind)}<b class="t">${esc(g.name)}</b></div></td>
       <td style="width:45%">${bar((g.power_w / maxw) * 100, 'accent')}</td><td class="r">≈ ${n1(g.power_w)} W</td><td class="r small muted">${money((g.power_w * 24) / 1000 * price)}/Tag</td></tr>`).join('')}</tbody></table>
       <div class="muted small" style="margin-top:8px">Schätzung: Verbrauch des CPU-Pakets über der Grundlast (${n1(pw.baseline)} W), verteilt nach CPU-Anteil. Platten, Mainboard und Netzteil-Verluste sind nicht enthalten.</div>`
       : `<div class="empty">${pw.cpu_package == null ? 'Ohne RAPL-Messung (Intel/AMD) keine Schätzung möglich.' : 'Kaum Last über der Grundlast.'}</div>`);
@@ -1143,6 +1271,102 @@ PAGES.power = {
       ${g.mem_total_mb ? `<div>VRAM</div><div>${n0(g.mem_used_mb)} / ${n0(g.mem_total_mb)} MB</div>` : ''}${g.procs?.length ? `<div>Prozesse</div><div>${g.procs.map((p) => esc(p.name)).join(', ')}</div>` : ''}</div></div>`).join('')
       : '<div class="empty">Keine GPU erkannt.</div>');
   },
+};
+
+const PERIOD_TXT = { day: 'Tag', week: 'Woche', month: 'Monat', year: 'Jahr' };
+const SM = {
+  cost: { l: 'Kosten', v: (b) => b.cost, f: (v) => money(v, v < 1 ? 2 : v < 100 ? 2 : 0), ax: (v) => n1(v, v < 10 ? 1 : 0) },
+  kwh: { l: 'Energie', v: (b) => b.kwh, f: (v) => `${n1(v, v < 10 ? 2 : 1)} kWh`, ax: (v) => n1(v, v < 10 ? 1 : 0) + ' kWh' },
+  cpu: { l: 'CPU', v: (b) => b.cpu, f: (v) => `${n1(v)} %`, ax: (v) => n0(v) + ' %' },
+  temp: { l: 'Temperatur', v: (b) => b.temp_max, f: (v) => `${n0(v)} °C`, ax: (v) => n0(v) + ' °C' },
+  net: { l: 'Daten', v: (b) => (b.rx == null ? null : (b.rx + b.tx) / 1e9), f: (v) => fmtD(v * 1e9), ax: (v) => n0(v) + ' GB' },
+  up: { l: 'Internet-Ausfälle', v: (b) => (b.up == null ? null : (1 - b.up / 100) * b.hours * 60), f: (v) => `${n0(v)} min`, ax: (v) => n0(v) + ' min' },
+};
+PAGES.stats = {
+  title: 'Auswertung',
+  sub: 'Verbrauch, Kosten und Last je Tag, Woche, Monat und Jahr – mit Vergleich zum Zeitraum davor.',
+  mount: () => `<div class="panel mb"><div class="panel-h stat-nav">${seg('sp', Object.entries(PERIOD_TXT), S.statP)}
+      <span class="right pager"><button class="btn small icon" data-act="st:prev" id="st-prev" aria-label="Zeitraum davor" data-tip="Zeitraum davor">${ico('chevl')}</button>
+      <b data-slot="slabel">…</b><button class="btn small icon" data-act="st:next" id="st-next" aria-label="Zeitraum danach" data-tip="Zeitraum danach">${ico('chevr')}</button>
+      <button class="btn small" data-act="st:today" id="st-today">Aktuell</button><a class="btn small icon" id="st-csv" download aria-label="Als CSV herunterladen (Excel)" data-tip="Als CSV herunterladen (Excel)">${ico('download')}</a></span></div>
+      <div class="grid kpis" data-slot="skpi"></div><div class="muted small" data-slot="ssrc"></div></div>
+    <div class="panel mb"><div class="panel-h"><span data-slot="stitle"></span><span class="right">${seg('sm', Object.entries(SM).map(([k, x]) => [k, x.l]), S.statM)}</span></div>
+      <div data-slot="sbars"><div class="empty">lade…</div></div></div>
+    <div class="panel"><div class="panel-h">Verbraucher im Zeitraum ${info('Durchschnittlicher Anteil an der gesamten CPU und geschätzter Mehrverbrauch an Strom (über der Grundlast des Prozessors).')}</div><div data-slot="sgroups"></div></div>`,
+  init() { this.d = null; this.load(); S.timer = setInterval(() => { if (this.d?.current) this.load(); }, 60000); },
+  async load() {
+    try {
+      const r = await api(`/api/stats?period=${S.statP}${S.statD ? '&d=' + S.statD : ''}`);
+      if (S.page !== 'stats') return;
+      this.d = r; this.draw();
+    } catch (e) { toast(e.message, true); }
+  },
+  draw() {
+    const r = this.d; if (!r) return;
+    const t = r.total, pv = r.prev || {}, cur = r.currency || CUR(), m = (v, d = 2) => (v == null ? '–' : `${n1(v, d)} ${cur}`);
+    setSlot('slabel', esc(r.label));
+    $('#st-prev').disabled = !r.prev_ok; $('#st-next').disabled = !r.next_ok; $('#st-today').disabled = r.current;
+    $('#st-csv').href = `/api/stats.csv?period=${r.period}&d=${r.date}`;
+    // Vergleich: im laufenden Zeitraum die Hochrechnung mit dem ganzen Vorzeitraum vergleichen
+    const vs = `gegenüber ${pv.label || 'davor'}`;
+    // nur vergleichen, wenn der Zeitraum davor weitgehend gemessen ist (sonst z. B. „+2000 %“ im ersten Jahr)
+    const pvOk = pv.cov != null && pv.cov >= 0.8;
+    const rel = (a, b) => (a == null || !b || !pvOk ? null : ((a - b) / b) * 100);
+    const dk = (a, b, unit = ' %') => delta(rel(a, b), unit, vs);
+    const fc = r.forecast;
+    const k = [];
+    k.push(`<div class="kpi"><div class="lbl">Kosten</div><div class="val">${t.cost != null ? n1(t.cost, t.cost < 100 ? 2 : 0) + `<small> ${esc(cur)}</small>` : '–'}</div><div class="sub">${fc ? `Hochrechnung ${m(fc.cost)} ` : ''}${dk(fc ? fc.cost : t.cost, pv.cost)}</div></div>`);
+    k.push(`<div class="kpi"><div class="lbl">Energie</div><div class="val">${t.kwh != null ? n1(t.kwh, t.kwh < 10 ? 2 : 1) + '<small> kWh</small>' : '–'}</div><div class="sub">${fc ? `Hochrechnung ${n1(fc.kwh, 1)} kWh ` : ''}${dk(fc ? fc.kwh : t.kwh, pv.kwh)}</div></div>`);
+    k.push(`<div class="kpi"><div class="lbl">Ø Leistung</div><div class="val">${t.w_avg != null ? n0(t.w_avg) + '<small> W</small>' : '–'}</div><div class="sub">${r.price_avg ? `Ø ${n1(r.price_avg * 100, 2)} ${cur === 'CHF' ? 'Rp.' : 'ct'}/kWh` : ''}</div></div>`);
+    k.push(`<div class="kpi"><div class="lbl">CPU Ø</div><div class="val">${t.cpu != null ? n1(t.cpu) + '<small> %</small>' : '–'}</div><div class="sub">${t.cpu_max != null ? `Spitze ${n0(t.cpu_max)} % ` : ''}${delta(pvOk && t.cpu != null && pv.cpu != null ? t.cpu - pv.cpu : null, ' Pkt', vs)}</div></div>`);
+    k.push(`<div class="kpi"><div class="lbl">CPU-Temperatur</div><div class="val">${t.temp != null ? n0(t.temp) + '<small> °C Ø</small>' : '–'}</div><div class="sub">${t.temp_max != null ? `max ${n0(t.temp_max)} °C` : ''}</div></div>`);
+    k.push(`<div class="kpi"><div class="lbl">Daten</div><div class="val">${t.rx != null ? fmtD(t.rx).replace(/ (\S+)$/, '<small> $1 ↓</small>') : '–'}</div><div class="sub">${t.tx != null ? `↑ ${fmtD(t.tx)} gesendet` : ''}</div></div>`);
+    const down = t.up != null ? (1 - t.up / 100) * t.hours * 60 : null;
+    k.push(`<div class="kpi"><div class="lbl">Internet</div><div class="val">${t.up != null ? n1(t.up, t.up >= 99.95 ? 2 : 1) + '<small> % online</small>' : '–'}</div><div class="sub">${down != null ? (down >= 1 ? `≈ ${fmtDur(down * 60)} Ausfall` : 'keine Ausfälle') : ''}${t.ms != null ? ` · Ø ${n0(t.ms)} ms` : ''}</div></div>`);
+    setSlot('skpi', k.join(''));
+    const src = r.source === 'ups' ? 'Strom gemessen von der USV.' : r.source === 'pkg' ? (r.extra_w ? `Strom: Prozessor gemessen + ${n0(r.extra_w)} W restlicher Verbrauch.` : 'Strom: nur der Prozessor – für realistische Kosten unter Einstellungen → Strom den restlichen Verbrauch eintragen.') : 'Für diesen Zeitraum gibt es keine Strom-Messung.';
+    const cov = t.cov != null && t.span_h > 0 ? `Messwerte für ${n0(t.cov * 100)} % der Zeit.` : 'Noch keine Messwerte in diesem Zeitraum.';
+    const since = r.first_ts && r.first_ts > r.start ? ` Aufzeichnung seit ${new Date(r.first_ts * 1000).toLocaleDateString('de-DE')}.` : '';
+    setSlot('ssrc', `${cov}${since} ${src}`);
+
+    // Säulen je Stunde / Tag / Monat
+    const M = SM[S.statM] || SM.cost, n = r.buckets.length;
+    setSlot('stitle', `${M.l} je ${{ day: 'Stunde', week: 'Tag', month: 'Tag', year: 'Monat' }[r.period]}`);
+    const nowI = r.buckets.findIndex((b) => b.start <= now() && now() < b.end);
+    const cols = r.buckets.map((b, i) => {
+      const v = b.future ? null : M.v(b);
+      const show = r.period === 'day' ? i % 3 === 0 : r.period === 'month' ? i === 0 || (i + 1) % 5 === 0 : true;
+      const rows = b.future ? [['', 'kommt noch']] : b.hours ? [
+        ['Kosten', m(b.cost)], ['Energie', b.kwh != null ? `${n1(b.kwh, 2)} kWh` : '–'], ['Ø Leistung', b.w_avg != null ? `${n0(b.w_avg)} W` : '–'],
+        ['CPU Ø / max', b.cpu != null ? `${n0(b.cpu)} / ${n0(b.cpu_max)} %` : '–'], ['Temp Ø / max', b.temp != null ? `${n0(b.temp)} / ${n0(b.temp_max)} °C` : '–'],
+        ['Daten ↓ / ↑', b.rx != null ? `${fmtD(b.rx)} / ${fmtD(b.tx)}` : '–'], ['Internet', b.up != null ? `${n1(b.up, 1)} % online` : '–'],
+        ...(b.cov != null && b.cov < 0.95 ? [['gemessen', `${n0(b.cov * 100)} % der Zeit`]] : [])] : [['Daten', 'keine']];
+      return { v, label: show ? b.short : '', aria: `${b.label}: ${v == null ? 'keine Daten' : M.f(v)}`,
+        tip: `<p><span>${esc(b.label)}</span>${i === nowI ? '<em class="tag" style="background:rgba(255,255,255,.2);color:inherit">läuft</em>' : ''}</p><dl>${rows.map(([a, x]) => `<div><dt>${a}</dt><dd>${x}</dd></div>`).join('')}</dl>` };
+    });
+    const vals = cols.map((c) => c.v).filter((v) => v != null);
+    const box = $('#page [data-slot="sbars"]');
+    if (!vals.length) { box._n = null; box.innerHTML = '<div class="empty">Für diesen Zeitraum gibt es noch keine Messwerte.</div>'; }
+    else {
+      const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+      const pin = nowI >= 0 ? nowI : cols.map((c) => c.v != null).lastIndexOf(true);
+      const key = `${r.period}:${r.date}`;
+      if (box._n === n && box._pk !== key) { box._pinned = box._shown = pin; }
+      box._pk = key;
+      hbars(box, cols, { max: niceMax(Math.max(...vals) * 1.08 || 1), avg, avgLabel: `Ø ${M.f(avg)}`, fmtAxis: M.ax, pin });
+    }
+
+    // Verbraucher
+    const gs = r.groups || [];
+    const maxc = Math.max(0.01, ...gs.map((g) => g.cpu));
+    setSlot('sgroups', gs.length ? `<div class="tbl-wrap"><table><thead><tr><th>Verbraucher</th><th>CPU Ø</th><th class="r">Spitze</th><th class="r">Strom*</th><th class="r">Kosten*</th></tr></thead><tbody>
+      ${gs.map((g) => `<tr><td><div class="name">${avatar(g.name, (S.snap?.containers || []).find((c) => c.name === g.name)?.icon, (S.snap?.containers || []).some((c) => c.name === g.name) ? 'container' : 'system')}<b class="t">${esc(g.name)}</b></div></td>
+        <td><div class="cell-bar">${bar((g.cpu / maxc) * 100, 'accent')}<span class="num small" style="min-width:60px">${n1(g.cpu, 2)} %</span></div></td><td class="r">${n0(g.cpu_max)} %</td>
+        <td class="r">${g.kwh ? n1(g.kwh, g.kwh < 10 ? 2 : 1) + ' kWh' : '–'}</td><td class="r">${g.kwh ? m(g.cost) : '–'}</td></tr>`).join('')}</tbody></table></div>
+      <div class="muted small" style="margin-top:6px">* geschätzter Mehrverbrauch des Prozessors durch diesen Verbraucher – Grundlast, Platten und Mainboard sind nicht aufgeteilt.</div>`
+      : '<div class="empty">Keine Verbraucher-Daten in diesem Zeitraum.</div>');
+  },
+  update() {},
 };
 
 PAGES.security = {
@@ -1235,6 +1459,14 @@ async function doAction(d) {
     else if (act === 'logout') { await api('/api/logout', { method: 'POST' }).catch(() => {}); showLogin(); }
     return;
   }
+  if (kind === 'st') {
+    const r = PAGES.stats.d;
+    if (act === 'open') { S.statP = d.p; S.statD = null; location.hash = 'stats'; return; }
+    if (act === 'prev' && r) S.statD = r.prev?.date;
+    else if (act === 'next' && r) S.statD = r.next_date;
+    else if (act === 'today') S.statD = null;
+    return PAGES.stats.load();
+  }
   try {
     if (kind === 'c') {
       if (act === 'logs') return showLogs(d.id, d.name);
@@ -1304,11 +1536,11 @@ document.addEventListener('click', (e) => {
   if (go) { location.hash = go.dataset.go; return; }
   if (e.target.closest('a,button,input,select,summary')) return;
   const row = e.target.closest('[data-toggle]');
-  if (row) { const k = row.dataset.toggle; if (S.open.has(k)) S.open.delete(k); else S.open.add(k); if (S.snap) PAGES[S.page].update(S.snap); }
+  if (row) { const k = row.dataset.toggle; if (S.open.has(k)) S.open.delete(k); else S.open.add(k); forceUpdate(); }
 });
 
 /* ------------------------------------------------------------------ Gerüst */
-const NAV = ['overview', 'cpu', 'services', 'processes', 'network', 'storage', 'power', 'security', 'history', 'settings'];
+const NAV = ['overview', 'cpu', 'services', 'processes', 'network', 'storage', 'power', 'stats', 'security', 'history', 'settings'];
 const PALETTES = [['mono', 'Schwarz-Weiß', ['#121212', '#ffffff', '#d2d2cd']], ['pastel', 'Pastell', ['#a9d2f1', '#a7e1ca', '#f6b4a3', '#f1e08f']],
   ['ocean', 'Ozean', ['#9fcbef', '#9fdce0', '#173f5f']], ['sage', 'Salbei', ['#bfe0c4', '#ece2a8', '#2f6b4f']]];
 const dark = () => document.documentElement.dataset.theme === 'dark';
@@ -1374,7 +1606,10 @@ window.addEventListener('resize', () => { Object.values(S.charts).forEach((c) =>
 function onSeg(name, v) {
   if (name === 'hbm') { S.hbMetric = v; PAGES.overview.drawHours(); }
   else if (name === 'live') { S.live = v; if (S.snap) PAGES.overview.update(S.snap); }
-  else if (name === 'scope') { S.scope = v; if (S.snap) PAGES.overview.update(S.snap); }
+  else if (name === 'scope') { S.scope = v; forceUpdate(); }
+  else if (name === 'psort') { S.procSort = v; forceUpdate(); }
+  else if (name === 'sp') { S.statP = v; PAGES.stats.load(); }
+  else if (name === 'sm') { S.statM = v; PAGES.stats.draw(); }
   else if (name === 'range') { S.histRange = +v; PAGES.history.load(); }
 }
 

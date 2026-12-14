@@ -14,6 +14,7 @@ import platform
 import socket
 import time
 from collections import deque
+from datetime import date
 from pathlib import Path
 
 import psutil
@@ -27,13 +28,13 @@ from .collectors import (CpuCollector, DiskIoCollector, InternetMonitor, NetColl
 from .config import FIELD, S
 from .dockerapi import DockerMonitor
 from .procs import ProcCollector
-from .store import Alerts, Store, notify
+from .store import PERIODS, Alerts, Store, compute_stats, notify
 from .tariff import Tariff
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -123,6 +124,8 @@ class Engine:
             if time.time() - self._last_hist >= S.history_every:
                 self._last_hist = time.time()
                 await asyncio.to_thread(self.store.write_metrics, self.history_values(self.snap))
+                if time.time() - self.store._last_rollup >= 300:
+                    await asyncio.to_thread(self.store.rollup)
             await self.broadcast()
             await asyncio.sleep(max(0.2, S.interval - (time.monotonic() - t0)))
 
@@ -223,6 +226,9 @@ class Engine:
         ups = self.slow.get("ups")
         power["ups"] = ups
         power["total_w"] = ups["watts"] if ups and ups.get("watts") else None
+        # ohne USV: geschätzter Gesamtverbrauch = CPU-Paket + eingestellter Rest (Platten, Board, Netzteil)
+        power["extra_w"] = S.power_extra_w
+        power["est_total_w"] = round(pkg + S.power_extra_w, 1) if pkg is not None and power["total_w"] is None and S.power_extra_w > 0 else None
         gpus = (self.slow.get("gpus") or {}).get("gpus", [])
         gpu_pids = {p["pid"] for gpu in gpus for p in gpu.get("procs", [])}
         if gpu_pids:
@@ -360,7 +366,7 @@ class Engine:
         v = {"cpu": snap["cpu"]["total"], "mem": snap["mem"]["percent"], "iowait": snap["cpu"]["iowait"],
              "cpu_temp": snap["sensors"].get("cpu_temp"), "pkg_w": snap["power"].get("cpu_package"),
              "ups_w": snap["power"].get("total_w"), "net_rx": snap["net"]["rx_bps"], "net_tx": snap["net"]["tx_bps"],
-             "inet_ms": snap["internet"].get("latency_ms"), "inet_up": 1 if snap["internet"].get("online") else (0 if snap["internet"].get("online") is False else None)}
+             "inet_ms": snap["internet"].get("latency_ms"), "price": snap.get("price_kwh"), "inet_up": 1 if snap["internet"].get("online") else (0 if snap["internet"].get("online") is False else None)}
         for g in snap["groups"]:
             if g["cpu"] >= 0.3:
                 v[f"g_cpu:{g['name']}"] = g["cpu"]
@@ -664,6 +670,56 @@ async def history_keys(request: Request, prefix: str = "g_cpu:"):
 async def top(request: Request, range: int = 86400):
     require(request)
     return {"items": engine.store.top(max(300, min(range, S.history_days * 86400))), "price_kwh": engine.tariff.price(), "currency": engine.tariff.currency}
+
+
+def _stats(period: str, d: str | None) -> dict:
+    if period not in PERIODS:
+        raise HTTPException(400, "Zeitraum: day, week, month oder year")
+    try:
+        day = date.fromisoformat(d) if d else date.today()
+    except ValueError:
+        raise HTTPException(400, "Datum im Format JJJJ-MM-TT")
+    return compute_stats(engine.store, period, day, S.power_extra_w, engine.tariff.price())
+
+
+@app.get("/api/stats")
+async def stats(request: Request, period: str = "day", d: str | None = None):
+    require(request)
+    res = await asyncio.to_thread(_stats, period, d)
+    res["currency"] = engine.tariff.currency
+    res["extra_w"] = S.power_extra_w
+    return res
+
+
+@app.get("/api/stats/summary")
+async def stats_summary(request: Request):
+    """Stromkosten heute / Woche / Monat / Jahr (für die Strom-Seite)."""
+    require(request)
+    out = {"currency": engine.tariff.currency, "extra_w": S.power_extra_w}
+    for p in PERIODS:
+        r = await asyncio.to_thread(compute_stats, engine.store, p, date.today(), S.power_extra_w, engine.tariff.price(), False)
+        out[p] = {"label": r["label"], "kwh": r["total"]["kwh"], "cost": r["total"]["cost"], "cov": r["total"]["cov"],
+                  "forecast": r.get("forecast"), "source": r["source"]}
+    return out
+
+
+@app.get("/api/stats.csv")
+async def stats_csv(request: Request, period: str = "month", d: str | None = None):
+    require(request)
+    r = await asyncio.to_thread(_stats, period, d)
+    cur = engine.tariff.currency
+    head = ["Zeitraum", "Start", "CPU Ø %", "CPU max %", "RAM Ø %", "Temp Ø °C", "Temp max °C", "Leistung Ø W", "Energie kWh",
+            f"Kosten {cur}", "Empfangen GB", "Gesendet GB", "Internet verfügbar %", "Latenz Ø ms", "Messabdeckung %"]
+    fmt = lambda v, k=1: "" if v is None else f"{v:.{k}f}"  # noqa: E731
+    lines = [";".join(head)]
+    for b in r["buckets"] + [{**r["total"], "label": "Summe " + r["label"], "start": r["start"]}]:
+        lines.append(";".join([b["label"], time.strftime("%Y-%m-%d %H:%M", time.localtime(b["start"])), fmt(b["cpu"]), fmt(b["cpu_max"]),
+                               fmt(b["mem"]), fmt(b["temp"]), fmt(b["temp_max"]), fmt(b["w_avg"]), fmt(b["kwh"], 3), fmt(b["cost"], 2),
+                               fmt(b["rx"] / 1e9 if b["rx"] is not None else None, 2), fmt(b["tx"] / 1e9 if b["tx"] is not None else None, 2),
+                               fmt(b["up"], 2), fmt(b["ms"]), fmt(b["cov"] * 100 if b["cov"] is not None else None, 0)]))
+    name = f"nas-pulse-{period}-{r['date']}.csv"
+    return Response("\ufeff" + "\r\n".join(lines) + "\r\n", media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.get("/api/events")

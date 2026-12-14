@@ -9,7 +9,7 @@ Monitoring-Container für Unraid. Eine Weboberfläche, die zeigt:
 
 - **CPU** – Gesamtlast, jeder Kern (P-Kerne mit HT-Paaren, E-Kerne wie im Unraid-Dashboard), Takt, Temperatur pro Kern, Drosselung (Thermal Throttling)
 - **RAM** – inkl. ZFS-ARC und Docker-Anteil
-- **Strom** – CPU-Paket per Intel RAPL, Gesamtverbrauch über USV (apcupsd oder NUT), Kosten pro Tag/Jahr, *geschätzter* Verbrauch pro Container/Dienst
+- **Strom** – CPU-Paket per Intel RAPL, Gesamtverbrauch über USV (apcupsd oder NUT) oder CPU + eingestellter Rest, Kosten heute/Woche/Monat/Jahr mit Hochrechnung, *geschätzter* Verbrauch pro Container/Dienst
 - **Temperaturen & Lüfter** – alle Sensoren (coretemp, NVMe, Mainboard, GPU), Plattentemperaturen aus Unraid
 - **Netzwerk** – jede Schnittstelle mit Auslastung, wer verbunden ist (SMB/NFS/SSH), offene Ports, Traffic je Container
 - **Internet** – Online-Status, Latenz, Paketverlust, DNS, öffentliche IP, Ausfälle, Speedtest
@@ -17,9 +17,11 @@ Monitoring-Container für Unraid. Eine Weboberfläche, die zeigt:
 - **Wer verbraucht was** – jeder Prozess wird seinem Docker-Container, seiner VM oder dem Unraid-Dienst zugeordnet
 - **Warum** – eine Wissensbasis erklärt typische Lastverursacher (Plex-Transcode, Tdarr, Mover, Parität, shfs, SMB, Backups, Miner …) auf Deutsch
 - **Wie lange noch** – Paritätsprüfung aus Unraid; bei Prozessen, die eine große Datei lesen (ffmpeg, Transcoder, Kopien), aus der Leseposition in der Datei
-- **Eingreifen** – Container starten/stoppen/neu starten/pausieren, CPU begrenzen; Prozesse drosseln (niedrigste Priorität), beenden, abschießen
+- **Eingreifen** – Container starten/stoppen/neu starten/pausieren, CPU und RAM begrenzen, Logs; Prozesse drosseln (niedrigste Priorität), beenden, abschießen – als Symbol-Knöpfe mit Tooltip
 - **Sicherheit** – riskante offene Ports, Telnet/SSH/HTTPS/UPnP, Root-Passwort, öffentliche Freigaben, fehlgeschlagene Logins aus dem Internet, privilegierte Container, Neustart-Schleifen, alte Images, Krypto-Miner
-- **Verlauf & Alarme** – 7 Tage Verlauf, Top-Verbraucher im Zeitraum, Ereignisprotokoll (inkl. aller Eingriffe), Benachrichtigungen per ntfy/Gotify/Discord
+- **Auswertung** – Tag, Woche, Monat, Jahr: Kosten, Energie, Ø Leistung, CPU, Temperatur, Datenmenge, Internet-Ausfälle, Verbraucher, Vergleich mit dem Zeitraum davor, CSV-Export. Stundenwerte bleiben 5 Jahre erhalten, auch wenn der Rohverlauf kürzer aufbewahrt wird
+- **Verlauf & Alarme** – 7 Tage Verlauf in voller Auflösung, Top-Verbraucher im Zeitraum, Ereignisprotokoll (inkl. aller Eingriffe), Benachrichtigungen per ntfy/Gotify/Discord
+- **Ruhige Tabellen** – Listen sortieren sich nur alle 10 Sekunden neu und halten still, solange die Maus darauf ist
 
 ## Installation auf Unraid
 
@@ -98,6 +100,7 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 | `NP_PORT` | `8765` | Port der Weboberfläche |
 | `NP_GEMEINDE` | – | **Schweiz:** Gemeinde, PLZ oder BFS-Nummer → Strompreis automatisch von der ElCom (geht auch in der Oberfläche) |
 | `NP_PRICE_KWH` | `0.30` | Fester Strompreis pro kWh, gilt ohne Gemeinde |
+| `NP_POWER_EXTRA_W` | `0` | Restlicher Verbrauch in Watt (Platten, Mainboard, Netzteil), wird ohne USV zur CPU-Messung addiert |
 | `NP_TARIFF_CATEGORY` | `H4` | ElCom-Verbrauchsprofil H1–H8 |
 | `NP_VAT` | `8.1` | MWST in %, wird auf den ElCom-Tarif aufgeschlagen |
 | `NP_CURRENCY` | – | Leer = CHF mit Gemeinde, sonst €; oder fest `CHF`/`EUR` |
@@ -149,7 +152,7 @@ nur drosseln.
 ## Grenzen (ehrlich)
 
 - **Strom pro Container ist eine Schätzung**: CPU-Paketleistung über der Grundlast, aufgeteilt nach CPU-Anteil. Platten, Mainboard und Netzteilverluste stecken nicht drin.
-- **Gesamtverbrauch der Steckdose** gibt es nur mit USV (oder einer anderen Messquelle). Ohne USV wird nur die CPU (RAPL) gemessen. Bei AMD-CPUs liefert RAPL je nach Kernel keine Werte.
+- **Gesamtverbrauch der Steckdose** gibt es nur mit USV (oder einer anderen Messquelle). Ohne USV wird nur die CPU (RAPL) gemessen; unter Einstellungen → Strom lässt sich der restliche Verbrauch (Platten, Mainboard, Netzteil) als fester Wert ergänzen. Bei AMD-CPUs liefert RAPL je nach Kernel keine Werte.
 - **Netzwerk pro Prozess** misst Linux nicht. Pro Container geht es nur für Container mit eigenem Netzwerk (Bridge); Container im Host-Netz laufen unter „Host-Netz“.
 - **Restzeit** gibt es nur, wo sie sich ehrlich bestimmen lässt: Parität/Rebuild, und Prozesse, die eine große Datei sequentiell lesen. Für Downloads, Datenbanken usw. gibt es keine.
 - **Name und Logo:** kommen aus dem Template (Logo von GitHub). Docker-Namen dürfen keine Leerzeichen enthalten, darum heisst der Container `NAS-Pulse`.

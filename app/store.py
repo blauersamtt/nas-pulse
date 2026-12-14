@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import logging
 import sqlite3
 import threading
 import time
+from datetime import date, datetime, timedelta
 
 import httpx
 
@@ -30,8 +32,40 @@ class Store:
                 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,
                     level TEXT NOT NULL, category TEXT NOT NULL, message TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS ix_events_ts ON events(ts);
+                -- Stundenwerte: bleiben erhalten, wenn die Rohdaten nach history_days gelöscht werden (Auswertung über Monate/Jahre)
+                CREATE TABLE IF NOT EXISTS hourly(ts INTEGER NOT NULL, key TEXT NOT NULL, avg REAL NOT NULL, max REAL NOT NULL,
+                    sum REAL NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(key, ts)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS ix_hourly_ts ON hourly(ts);
             """)
         self._last_prune = 0.0
+        self._last_rollup = 0.0
+
+    def rollup(self) -> None:
+        """Rohdaten zu Stundenwerten verdichten: die laufende Stunde und alles, was noch fehlt."""
+        with self.lock:
+            last = self.db.execute("SELECT MAX(ts) FROM hourly").fetchone()[0]
+            start = last if last is not None else 0
+            self.db.execute(
+                "INSERT OR REPLACE INTO hourly(ts,key,avg,max,sum,n) SELECT (ts/3600)*3600 AS h, key, AVG(value), MAX(value), SUM(value), COUNT(*) "
+                "FROM metrics WHERE ts >= ? GROUP BY h, key", (start,))
+            self.db.execute("DELETE FROM hourly WHERE ts < ?", (int(time.time()) - 5 * 366 * 86400,))
+            self.db.commit()
+        self._last_rollup = time.time()
+
+    def hourly_rows(self, keys: list[str], start: int, end: int) -> list[tuple]:
+        q = ",".join("?" * len(keys))
+        with self.lock:
+            return self.db.execute(f"SELECT ts, key, avg, max, n FROM hourly WHERE ts>=? AND ts<? AND key IN ({q}) ORDER BY ts",
+                                   (start, end, *keys)).fetchall()
+
+    def hourly_groups(self, start: int, end: int) -> list[tuple]:
+        with self.lock:
+            return self.db.execute("SELECT key, SUM(sum), MAX(max) FROM hourly WHERE ts>=? AND ts<? AND (key LIKE 'g_cpu:%' OR key LIKE 'g_w:%') GROUP BY key",
+                                   (start, end)).fetchall()
+
+    def first_hour(self) -> int | None:
+        with self.lock:
+            return self.db.execute("SELECT MIN(ts) FROM hourly WHERE key='cpu'").fetchone()[0]
 
     def write_metrics(self, values: dict[str, float]) -> None:
         ts = int(time.time())
@@ -98,6 +132,179 @@ class Store:
         with self.lock:
             rows = self.db.execute(q, args + (limit,)).fetchall()
         return [{"id": r[0], "ts": r[1], "level": r[2], "category": r[3], "message": r[4]} for r in rows]
+
+
+# ====================================================================== Auswertung Tag/Woche/Monat/Jahr
+MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"]
+MON_SHORT = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
+WD = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+STAT_KEYS = ["cpu", "mem", "iowait", "cpu_temp", "pkg_w", "ups_w", "net_rx", "net_tx", "inet_up", "inet_ms", "price"]
+PERIODS = ("day", "week", "month", "year")
+
+
+def _bounds(period: str, d: date) -> tuple[datetime, datetime, str]:
+    if period == "day":
+        s = datetime(d.year, d.month, d.day)
+        return s, s + timedelta(days=1), f"{WD[d.weekday()]}, {d.day}. {MONTHS[d.month - 1]} {d.year}"
+    if period == "week":
+        s = datetime(d.year, d.month, d.day) - timedelta(days=d.weekday())
+        e = s + timedelta(days=7)
+        last = e - timedelta(days=1)
+        return s, e, f"KW {s.isocalendar()[1]} · {s.day}.{s.month}. – {last.day}.{last.month}.{last.year}"
+    if period == "month":
+        s = datetime(d.year, d.month, 1)
+        return s, datetime(d.year + (d.month == 12), d.month % 12 + 1, 1), f"{MONTHS[d.month - 1]} {d.year}"
+    s = datetime(d.year, 1, 1)
+    return s, datetime(d.year + 1, 1, 1), str(d.year)
+
+
+def shift_date(period: str, d: date, n: int) -> date:
+    if period == "day":
+        return d + timedelta(days=n)
+    if period == "week":
+        return d + timedelta(days=7 * n)
+    if period == "month":
+        m = d.month - 1 + n
+        return date(d.year + m // 12, m % 12 + 1, 1)
+    return date(d.year + n, 1, 1)
+
+
+def _buckets(period: str, s: datetime, e: datetime) -> list[dict]:
+    out = []
+    if period == "day":
+        t, end = int(s.timestamp()), int(e.timestamp())
+        while t < end:  # an Zeitumstellungs-Tagen 23 oder 25 Stunden
+            h = time.localtime(t).tm_hour
+            out.append({"start": t, "end": t + 3600, "label": f"{h:02d}–{(h + 1) % 24:02d} Uhr", "short": f"{h:02d}"})
+            t += 3600
+    elif period in ("week", "month"):
+        cur = s
+        while cur < e:
+            nxt = cur + timedelta(days=1)
+            out.append({"start": int(cur.timestamp()), "end": int(nxt.timestamp()),
+                        "label": f"{WD[cur.weekday()]}, {cur.day}. {MONTHS[cur.month - 1]}",
+                        "short": WD[cur.weekday()] if period == "week" else str(cur.day)})
+            cur = nxt
+    else:
+        for m in range(12):
+            a, b = datetime(s.year, m + 1, 1), datetime(s.year + (m == 11), (m + 1) % 12 + 1, 1)
+            out.append({"start": int(a.timestamp()), "end": int(b.timestamp()), "label": f"{MONTHS[m]} {s.year}", "short": MON_SHORT[m]})
+    return out
+
+
+class _Acc:
+    """Summen über Stundenwerte; daraus Durchschnitte, Energie und Kosten."""
+
+    def __init__(self) -> None:
+        self.w = {k: [0.0, 0] for k in ("cpu", "mem", "iowait", "cpu_temp", "inet_up", "inet_ms")}
+        self.mx = {"cpu": None, "cpu_temp": None}
+        self.hours = 0          # Stunden mit Messwerten
+        self.p_hours = 0        # Stunden mit Strom-Messung
+        self.wh = 0.0
+        self.cost = 0.0
+        self.rx = 0.0
+        self.tx = 0.0
+        self.ups_hours = 0
+        self.cpu_n = 0
+
+    def add(self, h: dict, extra_w: float, default_price: float) -> None:
+        if "cpu" in h:
+            self.hours += 1
+            self.cpu_n += h["cpu"][2]
+        for k in self.w:
+            if k in h:
+                self.w[k][0] += h[k][0] * h[k][2]
+                self.w[k][1] += h[k][2]
+        for k in self.mx:
+            if k in h:
+                self.mx[k] = h[k][1] if self.mx[k] is None else max(self.mx[k], h[k][1])
+        watts = None
+        if "ups_w" in h:
+            watts = h["ups_w"][0]
+            self.ups_hours += 1
+        elif "pkg_w" in h:
+            watts = h["pkg_w"][0] + extra_w
+        if watts is not None:
+            price = h["price"][0] if "price" in h else default_price
+            self.p_hours += 1
+            self.wh += watts
+            self.cost += watts / 1000 * price
+        if "net_rx" in h:
+            self.rx += h["net_rx"][0] * 3600
+        if "net_tx" in h:
+            self.tx += h["net_tx"][0] * 3600
+
+    def avg(self, k: str, d: int = 1):
+        s, n = self.w[k]
+        return round(s / n, d) if n else None
+
+    def result(self, span_h: float) -> dict:
+        up = self.avg("inet_up", 4)
+        return {"hours": self.hours, "span_h": round(span_h, 2), "cov": round(min(1.0, self.hours / span_h), 3) if span_h > 0 else None,
+                "cpu": self.avg("cpu"), "cpu_max": self.mx["cpu"], "mem": self.avg("mem"), "iowait": self.avg("iowait"),
+                "temp": self.avg("cpu_temp"), "temp_max": self.mx["cpu_temp"],
+                "kwh": round(self.wh / 1000, 3) if self.p_hours else None, "cost": round(self.cost, 3) if self.p_hours else None,
+                "w_avg": round(self.wh / self.p_hours, 1) if self.p_hours else None, "p_hours": self.p_hours,
+                "rx": round(self.rx) if self.hours else None, "tx": round(self.tx) if self.hours else None,
+                "up": round(up * 100, 2) if up is not None else None, "ms": self.avg("inet_ms")}
+
+
+def compute_stats(store: Store, period: str, d: date, extra_w: float, default_price: float, with_extra: bool = True) -> dict:
+    s, e, label = _bounds(period, d)
+    s_ts, e_ts, now = int(s.timestamp()), int(e.timestamp()), time.time()
+    bks = _buckets(period, s, e)
+    hours: dict[int, dict] = {}
+    for ts, key, avg, mx, n in store.hourly_rows(STAT_KEYS, s_ts, e_ts):
+        hours.setdefault(ts, {})[key] = (avg, mx, n)
+    starts = [b["start"] for b in bks]
+    accs = [_Acc() for _ in bks]
+    tot = _Acc()
+    for ts in sorted(hours):
+        i = bisect.bisect_right(starts, ts) - 1
+        if 0 <= i < len(bks):
+            accs[i].add(hours[ts], extra_w, default_price)
+        tot.add(hours[ts], extra_w, default_price)
+    elapsed = lambda a, b: max(0.0, (min(b, now) - a) / 3600)  # noqa: E731
+    buckets = []
+    for b, a in zip(bks, accs):
+        buckets.append({**b, **a.result(elapsed(b["start"], b["end"])), "future": b["start"] > now})
+    span = elapsed(s_ts, e_ts)
+    res = {"period": period, "date": d.isoformat(), "label": label, "start": s_ts, "end": e_ts,
+           "current": s_ts <= now < e_ts, "total": tot.result(span), "buckets": buckets,
+           "source": "ups" if tot.ups_hours and tot.ups_hours >= tot.p_hours / 2 else ("pkg" if tot.p_hours else None)}
+    t = res["total"]
+    # Hochrechnung für den laufenden Zeitraum: bisheriger Durchschnitt über den ganzen Zeitraum
+    full_h = (e_ts - s_ts) / 3600
+    if res["current"] and t["p_hours"] and t["kwh"] is not None:
+        f = full_h / t["p_hours"]
+        res["forecast"] = {"kwh": round(t["kwh"] * f, 2), "cost": round(t["cost"] * f, 2)}
+    if not with_extra:
+        return res
+    # Vorperiode zum Vergleich
+    pd = shift_date(period, d, -1)
+    prev = compute_stats(store, period, pd, extra_w, default_price, with_extra=False)
+    res["prev"] = {"label": prev["label"], "date": pd.isoformat(), **prev["total"]}
+    res["next_date"] = shift_date(period, d, 1).isoformat()
+    res["next_ok"] = e_ts <= now
+    first = store.first_hour()
+    res["first_ts"] = first
+    res["prev_ok"] = first is not None and first < s_ts
+    # Verbraucher im Zeitraum
+    groups: dict[str, dict] = {}
+    for key, ssum, mx in store.hourly_groups(s_ts, e_ts):
+        kind, name = key.split(":", 1)
+        g = groups.setdefault(name, {"name": name, "cpu": 0.0, "cpu_max": 0.0, "kwh": 0.0})
+        if kind == "g_cpu":
+            g["cpu"] = round(ssum / max(1, tot.cpu_n), 2)  # nicht erfasste Zeitpunkte zählen als 0 %
+            g["cpu_max"] = round(mx, 1)
+        else:
+            g["kwh"] = round(ssum / max(1, tot.cpu_n) * tot.hours / 1000, 3)
+    price = (t["cost"] / t["kwh"]) if t.get("kwh") else default_price
+    for g in groups.values():
+        g["cost"] = round(g["kwh"] * price, 3)
+    res["groups"] = sorted(groups.values(), key=lambda g: -(g["kwh"] * 1000 + g["cpu"]))[:30]
+    res["price_avg"] = round(price, 4) if price else None
+    return res
 
 
 async def notify(title: str, message: str, level: str = "warn", url: str | None = None) -> str | None:

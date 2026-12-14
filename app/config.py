@@ -52,6 +52,8 @@ FIELDS: list[dict] = [
      "help": "Automatisch: CHF, sobald eine Gemeinde gewählt ist, sonst €"},
     {"key": "vat", "env": "NP_VAT", "group": "strom", "label": "MWST auf den ElCom-Tarif", "type": "float", "min": 0, "max": 30, "step": 0.1, "unit": "%",
      "help": "Die ElCom veröffentlicht die Tarife ohne MWST. Schweiz seit 2024: 8,1 %"},
+    {"key": "power_extra_w", "env": "NP_POWER_EXTRA_W", "group": "strom", "label": "Restlicher Verbrauch (ohne USV)", "type": "float", "min": 0, "max": 1000, "step": 1, "unit": "W",
+     "help": "Ohne USV misst NAS Pulse nur den Prozessor. Trag hier den Rest ein (Platten, Mainboard, Netzteil – typisch 20–60 W), dann stimmen Verbrauch und Kosten besser. Mit USV unwichtig"},
     {"key": "notify_url", "env": "NP_NOTIFY_URL", "group": "notify", "label": "Benachrichtigungs-Adresse", "type": "url", "secret": True,
      "help": "ntfy (https://ntfy.sh/geheimes-thema), Gotify (https://host/message?token=…) oder Discord-Webhook. Leer = aus"},
     {"key": "t_cpu_temp", "env": "NP_ALERT_CPU_TEMP", "group": "alerts", "label": "CPU-Temperatur", "type": "float", "min": 50, "max": 110, "unit": "°C",
@@ -105,6 +107,7 @@ class Settings:
         self.gemeinde = (_env("NP_GEMEINDE", "") or "").strip()
         self.tariff_category = (_env("NP_TARIFF_CATEGORY", "H4") or "H4").upper()
         self.vat = float(_env("NP_VAT", "8.1"))  # ElCom-Tarife sind ohne MWST
+        self.power_extra_w = float(_env("NP_POWER_EXTRA_W", "0"))  # Platten, Board, Netzteil, wenn keine USV misst
         self.currency = (_env("NP_CURRENCY", "") or "").strip()  # leer = CHF mit Gemeinde, sonst €
         self.lindas_url = _env("NP_LINDAS_URL", "https://lindas.admin.ch/query")
 

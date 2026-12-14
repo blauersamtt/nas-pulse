@@ -51,12 +51,32 @@ class Demo:
                 pkg = 22 + cpu * 1.55 + rnd.uniform(-2, 2)
                 vals = {"cpu": cpu, "mem": 61 + 8 * evening + rnd.uniform(-1, 1), "iowait": 2 + 14 * night + rnd.uniform(0, 2),
                         "cpu_temp": 38 + cpu * 0.55 + rnd.uniform(-1, 1), "pkg_w": pkg, "ups_w": pkg + 72 + 6 * night,
-                        "net_rx": (4 + 60 * evening) * 1e6 * rnd.uniform(0.8, 1.2), "net_tx": (1 + 22 * evening) * 1e6 * rnd.uniform(0.8, 1.2),
+                        "net_rx": (0.4 + 6 * evening) * 1e6 * rnd.uniform(0.8, 1.2), "net_tx": (0.1 + 2.2 * evening) * 1e6 * rnd.uniform(0.8, 1.2),
                         "inet_ms": 11 + rnd.uniform(-1.5, 3), "inet_up": 1,
                         "g_cpu:plex": 2 + 22 * evening, "g_cpu:tdarr": 1 + 9 * night + 6 * evening, "g_cpu:immich": 1.5 + 3 * night,
                         "g_cpu:shfs": 0.5 + 4 * night, "g_w:plex": 1 + 24 * evening, "g_w:tdarr": 0.5 + 12 * night}
                 rows += [(ts, k, round(max(0.0, v), 2)) for k, v in vals.items()]
             store.db.executemany("INSERT INTO metrics VALUES (?,?,?)", rows)
+            # Stundenwerte für das Jahr davor (Auswertung Monat/Jahr), im Winter etwas mehr Last
+            hrows = []
+            for ts in range((now - 365 * 86400) // 3600 * 3600, now - 7 * 86400, 3600):
+                lt = time.localtime(ts)
+                h, wd = lt.tm_hour + 0.5, lt.tm_wday
+                season = 1 + 0.25 * math.cos((lt.tm_yday - 15) / 365 * 2 * math.pi)
+                evening = math.exp(-((h - 21) ** 2) / 6) * (1.35 if wd >= 4 else 1.0) * season
+                night = math.exp(-((h - 3.5) ** 2) / 1.5) * (1.0 if wd == 0 else 0.45)
+                cpu = max(1.0, 6 + 34 * evening + 28 * night + rnd.uniform(-3, 3))
+                pkg = 22 + cpu * 1.55
+                vals = {"cpu": (cpu, min(100.0, cpu * 1.6)), "mem": (61 + 8 * evening, 70 + 8 * evening), "iowait": (2 + 14 * night, 5 + 20 * night),
+                        "cpu_temp": (38 + cpu * 0.55, 45 + cpu * 0.8), "pkg_w": (pkg, pkg * 1.5), "ups_w": (pkg + 72 + 6 * night, pkg * 1.5 + 80),
+                        "net_rx": ((0.4 + 6 * evening) * 1e6, (0.8 + 9 * evening) * 1e6), "net_tx": ((0.1 + 2.2 * evening) * 1e6, (0.2 + 4 * evening) * 1e6),
+                        "inet_ms": (11 + rnd.uniform(-1, 3), 25.0), "inet_up": (1.0 if rnd.random() > 0.003 else 0.4, 1.0),
+                        "price": (0.2734 if lt.tm_year < 2026 else 0.2861, 0.2861),
+                        "g_cpu:plex": (2 + 22 * evening, 4 + 40 * evening), "g_cpu:tdarr": (1 + 9 * night + 6 * evening, 30.0),
+                        "g_cpu:immich": (1.5 + 3 * night, 12.0), "g_cpu:shfs": (0.5 + 4 * night, 9.0),
+                        "g_w:plex": (1 + 24 * evening, 40.0), "g_w:tdarr": (0.5 + 12 * night, 30.0)}
+                hrows += [(ts, k, round(a, 3), round(m, 3), round(a * 360, 3), 360) for k, (a, m) in vals.items()]
+            store.db.executemany("INSERT OR REPLACE INTO hourly(ts,key,avg,max,sum,n) VALUES (?,?,?,?,?,?)", hrows)
             store.db.commit()
 
     def __init__(self) -> None:
