@@ -140,7 +140,7 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 
 Unter **Lüfter & Regeln** stehen alle Lüfteranschlüsse des Mainboards mit Drehzahl. Zum Steuern braucht es:
 
-1. Den Treiber des Mainboard-Chips: Plugin **Dynamix System Temperature**, dort „Detect“ und „Load drivers“ (meist `nct6775` oder `it87`). Im BIOS die Anschlüsse auf **PWM** stellen.
+1. Den Treiber des Mainboard-Chips. Ohne Plugin im Unraid-Terminal: `modprobe nct6775` (Gigabyte meist `modprobe it87`); NAS Pulse zeigt den passenden Befehl samt Zeile für `/boot/config/go` an, damit er Neustarts übersteht. Alternativ Plugin **Dynamix System Temperature** → „Detect“ → „Load drivers“. Im BIOS die Anschlüsse auf **PWM** stellen.
 2. Schreibzugriff: Docker → NAS Pulse → Edit → „Show more settings“ → Pfad **sys** → Access Mode **Read/Write**.
 3. In NAS Pulse die Steuerung einschalten, bei den gewünschten Lüftern „NAS Pulse steuert“ wählen, Minimum und Grundwert setzen, speichern. „Messen“ zeigt, ab wie viel Prozent ein Lüfter dreht.
 
@@ -158,6 +158,7 @@ curl -fsS -m 10 "http://NAS:8765/api/hb/GEHEIM/appdata"
 
 - **User Scripts**: die Zeile ans Ende des Backup-Skripts.
 - **Appdata Backup (Plugin)**: die Zeile in ein kleines Skript schreiben und als „Post-run script“ eintragen.
+- **Duplicacy (Web)**: Option „Send report after completion“ einschalten, Adresse mit dem Namen `duplicacy` eintragen (`…/api/hb/<token>/duplicacy`). NAS Pulse liest Erfolg/Fehler, Dateien, Grösse und Dauer aus dem Bericht und legt pro Ordner und Speicher einen Eintrag an.
 - **Duplicati**: `send-http-url` = Adresse, `send-http-level` = `Success`.
 - Fehler melden: `?status=fail&msg=Text`. Seltene Backups: `?days=7` (sonst gilt Einstellungen → Backups, Standard 2 Tage).
 

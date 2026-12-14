@@ -332,6 +332,18 @@ class FanControl:
         txt = read(str(Path(S.boot_config) / "plugins/dynamix.system.autofan/fan.cfg")) or ""
         return 'service="1"' in txt
 
+    def driver_hint(self) -> dict:
+        """Welcher Sensor-Treiber passt? Den Super-I/O-Chip kann der Container nicht sicher abfragen, daher nach Hersteller."""
+        root = Path(S.sys)
+        vendor = (read(root / "class/dmi/id/board_vendor") or "").strip()
+        board = (read(root / "class/dmi/id/board_name") or "").strip()
+        loaded = [m for m in ("nct6775", "nct6683", "it87") if (root / "module" / m).exists()]
+        if self.demo:
+            vendor, board, loaded = "ASUSTeK COMPUTER INC.", "PRIME Z690-P", []
+        drv = "it87" if re.search(r"gigabyte", vendor, re.I) else "nct6775"
+        return {"vendor": vendor, "board": board, "driver": drv, "loaded": loaded, "cmd": f"modprobe {drv}",
+                "persist": f"grep -q 'modprobe {drv}' /boot/config/go || echo 'modprobe {drv}' >> /boot/config/go"}
+
     def _build_state(self) -> None:
         fans = []
         for ch in self.channels:
@@ -353,6 +365,7 @@ class FanControl:
         elif not writable:
             reason = "readonly"
         self.state = {"available": bool(self.channels), "writable": writable, "reason": reason, "enabled": self.cfg["enabled"],
+                      "driver": self.driver_hint() if reason == "nochip" else None,
                       "autofan": False if self.demo else self.autofan(), "emergency": self.emergency, "fans": fans,
                       "limits": {"disk": S.t_disk_temp, "nvme": S.t_nvme_temp, "cpu": S.t_cpu_temp}}
 

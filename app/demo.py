@@ -476,6 +476,9 @@ def demo_backups() -> dict:
     now = time.time()
     return {"appdata": {"first_ts": now - 40 * 86400, "count": 40, "last_ts": now - 6 * 3600, "last_ok_ts": now - 6 * 3600, "status": "ok", "msg": ""},
             "fotos-offsite": {"first_ts": now - 60 * 86400, "count": 9, "last_ts": now - 2 * 86400, "last_ok_ts": now - 2 * 86400, "status": "ok", "msg": "", "days": 7},
+            "appdata-b2": {"first_ts": now - 20 * 86400, "count": 20, "last_ts": now - 9 * 3600, "last_ok_ts": now - 9 * 3600, "status": "ok", "msg": "",
+                           "info": {"tool": "Duplicacy", "storage": "b2", "directory": "/mnt/user/appdata", "duration": 412.0, "files": 184233,
+                                    "size": 61.4e9, "new_files": 312, "new_size": 1.8e9, "uploaded": 0.6e9}},
             "nextcloud-db": {"first_ts": now - 30 * 86400, "count": 25, "last_ts": now - 4.2 * 86400, "last_ok_ts": now - 4.2 * 86400, "status": "ok",
                              "msg": "", "overdue": True}}
 

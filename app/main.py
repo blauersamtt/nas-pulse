@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import hmac
 import ipaddress
+import json
 import logging
 import os
 import platform
@@ -33,14 +34,14 @@ from .tariff import Tariff
 from .unifi import UniFi, describe_error as unifi_error
 from .modem import Modem, fetch_modem, describe_error as modem_error
 from .disks import DiskWatch
-from .extras import Backups, ImageUpdates, Plug, WeeklyReport, fetch_plug, plug_error
+from .extras import Backups, ImageUpdates, Plug, WeeklyReport, duplicacy_report, fetch_plug, plug_error
 from .fans import FanControl
 from .rules import RuleEngine, metric_list, metrics as rule_metrics, validate as validate_rules
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -734,15 +735,26 @@ async def settings_plug_test(request: Request, body: dict = Body(default={})):
 
 # ---------------------------------------------------------------------- Backups (Heartbeat), Updates, Wochenbericht
 @app.api_route("/api/hb/{token}/{job}", methods=["GET", "POST"])
-async def backup_ping(token: str, job: str, status: str = "ok", msg: str = "", days: float | None = None):
-    """Ohne Anmeldung: das geheime Token in der Adresse ist der Schlüssel (für Skripte und Backup-Programme)."""
+async def backup_ping(request: Request, token: str, job: str, status: str = "ok", msg: str = "", days: float | None = None):
+    """Ohne Anmeldung: das geheime Token in der Adresse ist der Schlüssel (für Skripte und Backup-Programme).
+    Duplicacy Web schickt per POST einen JSON-Bericht – Ergebnis, Dateien und Grössen werden daraus übernommen."""
     if not hmac.compare_digest(token.encode(), engine.backups.token.encode()):
         raise HTTPException(404, "Unbekannt")
+    ok, info = status.lower() not in ("fail", "failed", "error", "1"), None
+    if request.method == "POST":
+        body = (await request.body())[:65536]
+        try:
+            data = json.loads(body) if body.strip()[:1] == b"{" else None
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and "result" in data and ("storage" in data or "directory" in data):
+            job, ok, dmsg, info = duplicacy_report(data, job)
+            msg = msg or dmsg
     try:
-        engine.backups.ping(job, ok=status.lower() not in ("fail", "failed", "error", "1"), msg=msg, days=days)
+        engine.backups.ping(job, ok=ok, msg=msg, days=days, info=info)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {"ok": True}
+    return {"ok": True, "job": job}
 
 
 @app.get("/api/backups")

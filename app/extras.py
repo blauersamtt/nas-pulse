@@ -135,6 +135,31 @@ class Plug:
 JOB_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
 
 
+def duplicacy_report(d: dict, job: str) -> tuple[str, bool, str, dict]:
+    """Bericht von Duplicacy Web („Send report after completion“, JSON per POST)."""
+    def num(k):
+        try:
+            return float(d.get(k) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    result = str(d.get("result") or "")
+    directory = str(d.get("directory") or "").rstrip("/\\")
+    storage = str(d.get("storage") or "")
+    if job.lower() in ("duplicacy", "auto"):
+        base = re.split(r"[/\\]", directory)[-1] if directory else "duplicacy"
+        raw = f"{base}-{storage}" if storage else base
+        job = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw).strip("-._")[:40] or "duplicacy"
+        if not job[0].isalnum():
+            job = "d" + job[:39]
+    st, en = num("start_time"), num("end_time")
+    info = {"tool": "Duplicacy", "storage": storage[:60], "directory": directory[-80:],
+            "duration": max(0.0, en - st) if st and en else None, "files": int(num("total_files")),
+            "size": num("total_file_size"), "new_files": int(num("new_files")), "new_size": num("new_file_size"),
+            "uploaded": num("upload_chunk_size")}
+    ok = result.lower() == "success"
+    return job, ok, "" if ok else f"Duplicacy meldet: {result or 'unbekannt'}", info
+
+
 class Backups:
     """Backups melden sich nach jedem Lauf per Aufruf einer geheimen Adresse („Heartbeat“).
     Bleibt die Meldung länger aus als erlaubt, gibt es eine Warnung."""
@@ -167,7 +192,7 @@ class Backups:
         if self.on_event:
             self.on_event(level, "backup", msg)
 
-    def ping(self, job: str, ok: bool = True, msg: str = "", days: float | None = None) -> dict:
+    def ping(self, job: str, ok: bool = True, msg: str = "", days: float | None = None, info: dict | None = None) -> dict:
         if not JOB_RX.match(job):
             raise ValueError("Name: Buchstaben, Ziffern, . _ - (höchstens 40 Zeichen)")
         if job not in self.jobs and len(self.jobs) >= 30:
@@ -176,6 +201,8 @@ class Backups:
         j = self.jobs.setdefault(job, {"first_ts": now, "count": 0})
         bad_before = j.get("overdue") or j.get("status") == "fail"
         j.update(last_ts=now, status="ok" if ok else "fail", msg=(msg or "")[:200], count=j.get("count", 0) + 1)
+        if info and (ok or not j.get("info")):  # Fehlerberichte haben keine Zahlen – letzte gute Werte behalten
+            j["info"] = info
         if days:
             j["days"] = max(0.04, min(60.0, float(days)))
         if ok:
@@ -208,7 +235,7 @@ class Backups:
         for name, j in self.jobs.items():
             limit = j.get("days") or S.backup_max_days
             ref = j.get("last_ok_ts")
-            out.append({"name": name, **{k: j.get(k) for k in ("status", "msg", "count", "last_ts", "last_ok_ts", "first_ts")},
+            out.append({"name": name, **{k: j.get(k) for k in ("status", "msg", "count", "last_ts", "last_ok_ts", "first_ts", "info")},
                         "days": limit, "overdue": bool(j.get("overdue")),
                         "due_ts": (ref or j["first_ts"]) + limit * 86400, "age_h": round((now - ref) / 3600, 1) if ref else None})
         return sorted(out, key=lambda x: (not x["overdue"], x["status"] != "fail", x["name"].lower()))

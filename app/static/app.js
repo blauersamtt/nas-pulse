@@ -1147,7 +1147,7 @@ PAGES.storage = {
     // Backups
     const bk = s.backups || [];
     setSlot('backups', bk.length ? `<table><thead><tr><th>Backup</th><th>zuletzt erfolgreich</th><th>Status</th><th></th></tr></thead><tbody>
-      ${bk.map((b) => `<tr><td><b>${esc(b.name)}</b><div class="muted small">alle ${b.days < 1 ? n0(b.days * 24) + ' h' : n1(b.days, b.days % 1 ? 1 : 0) + ' Tage'} erwartet · ${n0(b.count)} Meldungen</div></td>
+      ${bk.map((b) => `<tr><td><b>${esc(b.name)}</b><div class="muted small">alle ${b.days < 1 ? n0(b.days * 24) + ' h' : n1(b.days, b.days % 1 ? 1 : 0) + ' Tage'} erwartet · ${n0(b.count)} Meldungen</div>${b.info ? `<div class="muted small">${esc(b.info.tool)}${b.info.storage ? ` → ${esc(b.info.storage)}` : ''}${b.info.files ? ` · ${n0(b.info.files)} Dateien, ${fmtB(b.info.size)}` : ''}${b.info.new_size ? ` · ${fmtB(b.info.new_size)} neu` : ''}${b.info.duration != null ? ` · ${fmtDur(b.info.duration)}` : ''}</div>` : ''}</td>
         <td class="small">${b.last_ok_ts ? `${fmtTime(b.last_ok_ts)}<div class="muted">${ago(b.last_ok_ts)}</div>` : '<span class="muted">noch nie</span>'}</td>
         <td>${b.overdue ? tag('überfällig', 'crit') : b.status === 'fail' ? tag('Fehler', 'crit') : tag('ok', 'ok')}${b.status === 'fail' && b.msg ? `<div class="muted small">${esc(b.msg)}</div>` : ''}</td>
         <td class="r"><button class="btn small icon" data-act="bk:del" data-job="${esc(b.name)}" aria-label="Überwachung entfernen" data-tip="Überwachung entfernen">${ico('xc')}</button></td></tr>`).join('')}</tbody></table>`
@@ -1165,9 +1165,12 @@ const BACKUP = {
       const r = await api('/api/backups');
       const url = `${location.origin}/api/hb/${r.token}/NAME`;
       box.innerHTML = `<div class="bkhelp"><p>Jedes Backup ruft nach dem Lauf diese Adresse auf – <b>NAME</b> durch einen eigenen Namen ersetzen (z. B. <code>appdata</code>). Die Adresse ist geheim, wie ein Passwort.</p>
-        <div class="copyrow"><code id="bk-url">${esc(url)}</code><button class="btn small" data-act="bk:copy">Kopieren</button></div>
+        <div class="copyrow"><code id="bk-url">${esc(url)}</code><button class="btn small" data-act="bk:copy" data-t="bk-url">Kopieren</button></div>
         <ul class="steps"><li><b>User Scripts</b> (nach dem Backup-Befehl): <code>curl -fsS -m 10 "${esc(url.replace('NAME', 'mein-backup'))}"</code></li>
         <li><b>Appdata Backup (Plugin)</b>: die curl-Zeile in ein kleines Skript schreiben (z. B. <code>/boot/config/hb-appdata.sh</code>) und es als „Post-run script“ eintragen.</li>
+        <li><b>Duplicacy (Web)</b>: beim Backup bzw. Zeitplan die Option <b>„Send report after completion“</b> einschalten und diese Adresse eintragen:
+          <div class="copyrow"><code id="bk-dup">${esc(url.replace('NAME', 'duplicacy'))}</code><button class="btn small" data-act="bk:copy" data-t="bk-dup">Kopieren</button></div>
+          NAS Pulse liest aus dem Bericht Erfolg oder Fehler, Anzahl Dateien, Grösse und Dauer und legt pro Ordner und Speicher automatisch einen Eintrag an (z. B. <code>appdata-b2</code>). Statt <code>duplicacy</code> geht auch ein eigener Name.</li>
         <li><b>Duplicati</b>: Erweiterte Optionen → <code>send-http-url</code> = Adresse und <code>send-http-level</code> = <code>Success</code>, damit nur erfolgreiche Läufe zählen.</li>
         <li><b>Fehler melden</b>: <code>?status=fail&amp;msg=Text</code> anhängen. <b>Seltene Backups</b>: <code>?days=7</code> anhängen.</li></ul>
         <div class="muted small">Ohne eigenen Wert warnt NAS Pulse nach ${n1(r.max_days, r.max_days % 1 ? 1 : 0)} Tagen ohne Meldung (Einstellungen → Backups).</div></div>`;
@@ -1783,7 +1786,11 @@ PAGES.fans = {
     const st = s.fanctl; if (!st) return;
     const p = [];
     if (st.emergency) p.push(`<div class="banner bad">${ico('warn')} <b>Notbremse:</b> ${esc(st.emergency)} – alle gesteuerten Lüfter laufen mit 100 %, bis es wieder kühler ist.</div>`);
-    if (st.reason === 'nochip') p.push('<div class="banner"><b>Keine steuerbaren Lüfter gefunden.</b> Unraid braucht dafür den Treiber des Mainboard-Chips: Plugin <b>Dynamix System Temperature</b> installieren, unter Einstellungen → System Temperature „Detect“ und „Load drivers“ drücken (meist <code>nct6775</code> oder <code>it87</code>). Im BIOS die Lüfteranschlüsse auf <b>PWM</b> stellen. Danach NAS Pulse neu starten.</div>');
+    if (st.reason === 'nochip') { const dv = st.driver || {}; p.push(`<div class="banner"><b>Keine steuerbaren Lüfter gefunden.</b> Es fehlt der Treiber für den Sensor-Chip auf dem Mainboard${dv.board ? ` (${esc(dv.vendor)} ${esc(dv.board)})` : ''}. Ein Plugin braucht es dafür nicht – im Unraid-Terminal (oben rechts <b>&gt;_</b>) reicht:
+      <div class="copyrow"><code id="drv-cmd">${esc(dv.cmd || 'modprobe nct6775')}</code><button class="btn small" data-act="fan:copy" data-t="drv-cmd">Kopieren</button></div>
+      Danach diese Seite neu laden – NAS Pulse findet die Lüfter von selbst. Klappt es, den Treiber dauerhaft laden (übersteht Neustarts):
+      <div class="copyrow"><code id="drv-go">${esc(dv.persist || '')}</code><button class="btn small" data-act="fan:copy" data-t="drv-go">Kopieren</button></div>
+      <span class="muted small">${dv.driver === 'it87' ? 'Bei Gigabyte meist <code>it87</code>; findet es nichts, <code>modprobe nct6775</code> probieren.' : 'Findet es nichts, <code>modprobe it87</code> probieren (manche Gigabyte-/ältere Boards).'} Bequemer mit Oberfläche: Plugin <b>Dynamix System Temperature</b> → „Detect“ → „Load drivers“. Im BIOS die Lüfteranschlüsse auf <b>PWM</b> stellen.${dv.loaded?.length ? ` Geladen ist schon: <code>${dv.loaded.map(esc).join(', ')}</code> – dann liefert der Chip keine Lüfter-Ausgänge.` : ''}</span></div>`); }
     if (st.reason === 'readonly') p.push('<div class="banner"><b>Lüfter gefunden, aber NAS Pulse darf sie nicht verstellen.</b> In Unraid: Docker → NAS Pulse → Edit → „Show more settings“ → beim Pfad <b>sys</b> auf Edit → Access Mode <b>Read/Write</b> → Apply. Ablesen klappt auch ohne.</div>');
     if (st.autofan) p.push(`<div class="banner bad">${ico('warn')} <b>Dynamix Auto Fan Control ist eingeschaltet.</b> Zwei Programme sollten nicht dieselben Lüfter steuern – entweder dort ausschalten oder hier nur Lüfter übernehmen, die das Plugin nicht steuert.</div>`);
     if (st.enabled && !st.emergency) p.push(`<div class="muted small fan-safe">Sicherheitsnetz: Ab ${n0(st.limits.disk)} °C an einer Platte, ${n0(st.limits.nvme)} °C an einer SSD oder ${n0(st.limits.cpu)} °C an der CPU laufen alle gesteuerten Lüfter mit 100 % (Grenzen unter Einstellungen → Alarme). Beim Ausschalten oder Beenden bekommt das BIOS die Lüfter zurück.</div>`);
@@ -1861,6 +1868,7 @@ PAGES.fans = {
   },
   async act(a, d) {
     const rules = structuredClone(FANS.d?.rules || []);
+    if (a === 'copy') { const t = $('#' + d.t)?.textContent || ''; try { await navigator.clipboard.writeText(t); toast('Kopiert'); } catch { toast('Kopieren nicht möglich – bitte markieren und kopieren', true); } return; }
     if (a === 'new') return this.openEditor({ id: '', name: 'Neue Regel', on: true, any: false, conds: [{ m: 'hdd_max', op: '>', v: 40 }], then: { type: 'fan', fans: ['*'], pct: 80 }, else: { type: 'none' }, hold: 0 }, null);
     if (a === 'edit') return this.openEditor(rules[+d.i], +d.i);
     if (a === 'del') { if (!confirm(`Regel „${rules[+d.i].name}“ löschen?`)) return; rules.splice(+d.i, 1); return this.saveRules(rules, 'Regel gelöscht'); }
@@ -1917,7 +1925,7 @@ async function doAction(d) {
   if (kind === 'fan') return PAGES.fans.act(act, d);
   if (kind === 'bk') {
     if (act === 'help') return BACKUP.help();
-    if (act === 'copy') { const t = $('#bk-url')?.textContent || ''; try { await navigator.clipboard.writeText(t); toast('Adresse kopiert'); } catch { toast('Kopieren nicht möglich – bitte markieren und kopieren', true); } return; }
+    if (act === 'copy') { const t = $('#' + (d.t || 'bk-url'))?.textContent || ''; try { await navigator.clipboard.writeText(t); toast('Adresse kopiert'); } catch { toast('Kopieren nicht möglich – bitte markieren und kopieren', true); } return; }
     if (act === 'del') { if (!confirm(`Überwachung für „${d.job}“ entfernen? Meldet sich das Backup wieder, erscheint es neu.`)) return; await api(`/api/backups/${encodeURIComponent(d.job)}`, { method: 'DELETE' }); toast('Entfernt'); return; }
   }
   if (kind === 'upd' && act === 'check') {
