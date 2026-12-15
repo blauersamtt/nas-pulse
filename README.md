@@ -12,7 +12,7 @@
 A monitoring container for Unraid and other Linux servers with Docker (Debian, Ubuntu, Proxmox, OpenMediaVault, TrueNAS SCALE …). Runs on Intel/AMD (amd64) and ARM (arm64, e.g. Raspberry Pi 4/5). One web interface that shows:
 
 - **CPU** – total load, every core (P-cores with their HT pairs, E-cores, just like the Unraid dashboard), clock speed, temperature per core, thermal throttling
-- **RAM** – including ZFS ARC and the share used by Docker
+- **RAM** – its own page like the CPU: used, available, file cache, ZFS ARC, shared/tmpfs, swap, who is using how much (Docker, VMs, processes), the last 24 hours with the peak and its time
 - **Power** – CPU package via Intel RAPL, total draw from a UPS (apcupsd or NUT) or CPU plus a fixed remainder you set, cost for today/week/month/year with projection, *estimated* consumption per container/service
 - **Temperatures & fans** – all sensors (coretemp, NVMe, motherboard, GPU), disk temperatures from Unraid or hwmon
 - **Network** – every interface with its utilization, who is connected (SMB/NFS/SSH), open ports, traffic per container
@@ -24,6 +24,7 @@ A monitoring container for Unraid and other Linux servers with Docker (Debian, U
 - **Backup watch** – backups check in via a secret address; warning when one is missing or fails
 - **Container updates** – checks every 6 h whether newer images exist (Docker Hub, ghcr.io, lscr.io …); notice with a link to Unraid
 - **Weekly report** – every Monday via ntfy/Gotify/Discord: power and cost, outages, peak load, disk temperatures, storage, backups, updates
+- **Morning report** – optional, every morning a short summary of the previous day: CPU, RAM and power peaks with their time, the biggest CPU and RAM consumers, data, internet outages, alerts
 - **Smart plug** – a Shelly (Gen1–3) or Tasmota plug measures the real total consumption when there is no UPS
 - **Fiber modem** – Sagemcom boxes (e.g. Fiber Box X6): fiber receive and transmit levels with 24 h history, module temperature, firmware, WAN IP, IPv6 prefix; notification on weak signal, outage or a new IP. No password needed – only what the login page shows anyway
 - **UniFi** – UDM, UDM Pro/SE, UCG or Cloud Key: all devices with status, CPU, RAM, firmware updates, clients per access point and switch, internet throughput, latency, ISP, clients by traffic; notification when a device goes down. Read-only, via the official API key
@@ -162,6 +163,8 @@ and are stored in `/config/settings.json` and `/config/password.json` – so the
 | `NP_CURRENCY` | – | Empty = CHF with a municipality, otherwise €; or fixed `CHF`/`EUR` |
 | `NP_PLUG_URL` | – | Shelly/Tasmota plug for the total consumption, e.g. `http://192.168.1.50` |
 | `NP_WEEKLY_REPORT` | `1` | Weekly report on Mondays at 8 a.m. (needs `NP_NOTIFY_URL`) |
+| `NP_MORNING_REPORT` | `0` | Morning report about the previous day (needs `NP_NOTIFY_URL`) |
+| `NP_MORNING_HOUR` | `7` | Hour for the morning report (0–23, server time zone) |
 | `NP_BACKUP_MAX_DAYS` | `2` | Warn when a backup has been missing for this many days |
 | `NP_MODEM_URL` | – | Sagemcom fiber modem, e.g. `http://192.168.1.1` (also possible in the UI) |
 | `NP_UNIFI_URL` | – | Address of the UniFi console, e.g. `https://192.168.1.1` (also possible in the UI) |

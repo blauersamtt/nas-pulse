@@ -12,7 +12,7 @@
 Monitoring-Container für Unraid und andere Linux-Server mit Docker (Debian, Ubuntu, Proxmox, OpenMediaVault, TrueNAS SCALE …). Läuft auf Intel/AMD (amd64) und ARM (arm64, z. B. Raspberry Pi 4/5). Eine Weboberfläche, die zeigt:
 
 - **CPU** – Gesamtlast, jeder Kern (P-Kerne mit HT-Paaren, E-Kerne wie im Unraid-Dashboard), Takt, Temperatur pro Kern, Drosselung (Thermal Throttling)
-- **RAM** – inkl. ZFS-ARC und Docker-Anteil
+- **RAM** – eigene Seite wie bei der CPU: belegt, verfügbar, Datei-Cache, ZFS-ARC, gemeinsam/tmpfs, Swap, wer wie viel belegt (Docker, VMs, Prozesse), die letzten 24 Stunden mit Spitze und Uhrzeit
 - **Strom** – CPU-Paket per Intel RAPL, Gesamtverbrauch über USV (apcupsd oder NUT) oder CPU + eingestellter Rest, Kosten heute/Woche/Monat/Jahr mit Hochrechnung, *geschätzter* Verbrauch pro Container/Dienst
 - **Temperaturen & Lüfter** – alle Sensoren (coretemp, NVMe, Mainboard, GPU), Plattentemperaturen aus Unraid bzw. hwmon
 - **Netzwerk** – jede Schnittstelle mit Auslastung, wer verbunden ist (SMB/NFS/SSH), offene Ports, Traffic je Container
@@ -24,6 +24,7 @@ Monitoring-Container für Unraid und andere Linux-Server mit Docker (Debian, Ubu
 - **Backup-Wächter** – Backups melden sich per geheimer Adresse; Warnung, wenn eines ausbleibt oder fehlschlägt
 - **Container-Updates** – prüft alle 6 h, ob es neuere Images gibt (Docker Hub, ghcr.io, lscr.io …); Hinweis mit Link zu Unraid
 - **Wochenbericht** – jeden Montag per ntfy/Gotify/Discord: Strom und Kosten, Ausfälle, Spitzenlast, Plattentemperaturen, Speicher, Backups, Updates
+- **Morgen-Bericht** – wahlweise jeden Morgen kurz der Vortag: Spitzen bei CPU, RAM und Strom mit Uhrzeit, die grössten CPU- und RAM-Verbraucher, Datenmenge, Internet-Ausfälle, Meldungen
 - **Messsteckdose** – Shelly (Gen1–3) oder Tasmota misst den echten Gesamtverbrauch, wenn keine USV da ist
 - **Glasfaser-Modem** – Sagemcom-Boxen (z. B. Fiber Box X6): Empfangs- und Sendepegel der Faser mit 24-h-Verlauf, Modultemperatur, Firmware, WAN-IP, IPv6-Präfix; Meldung bei schwachem Signal, Ausfall oder neuer IP. Ohne Passwort – nur was auch die Login-Seite zeigt
 - **UniFi** – UDM, UDM Pro/SE, UCG oder Cloud Key: alle Geräte mit Status, CPU, RAM, Firmware-Updates, Clients je Access Point und Switch, Internet-Durchsatz, Latenz, Anbieter, Clients nach Datenverkehr; Meldung, wenn ein Gerät ausfällt. Nur lesend, über den offiziellen API-Key
@@ -162,6 +163,8 @@ und liegen in `/config/settings.json` bzw. `/config/password.json` – sie über
 | `NP_CURRENCY` | – | Leer = CHF mit Gemeinde, sonst €; oder fest `CHF`/`EUR` |
 | `NP_PLUG_URL` | – | Shelly-/Tasmota-Steckdose für den Gesamtverbrauch, z. B. `http://192.168.1.50` |
 | `NP_WEEKLY_REPORT` | `1` | Wochenbericht montags um 8 Uhr (braucht `NP_NOTIFY_URL`) |
+| `NP_MORNING_REPORT` | `0` | Morgen-Bericht über den Vortag (braucht `NP_NOTIFY_URL`) |
+| `NP_MORNING_HOUR` | `7` | Stunde für den Morgen-Bericht (0–23, Zeitzone des Servers) |
 | `NP_BACKUP_MAX_DAYS` | `2` | Warnen, wenn ein Backup so viele Tage ausbleibt |
 | `NP_MODEM_URL` | – | Sagemcom-Glasfasermodem, z. B. `http://192.168.1.1` (geht auch in der Oberfläche) |
 | `NP_UNIFI_URL` | – | Adresse der UniFi-Konsole, z. B. `https://192.168.1.1` (geht auch in der Oberfläche) |
@@ -220,7 +223,7 @@ curl -fsS -m 10 "http://SERVER:8765/api/hb/GEHEIM/appdata"
 
 ## Messsteckdose (Shelly / Tasmota)
 
-Ohne USV misst NAS Pulse nur den Prozessor. Hängt der Server an einer Shelly- oder Tasmota-Steckdose, unter **Einstellungen → Strom → Messsteckdose** ihre Adresse eintragen (z. B. `http://192.168.1.50`), **Steckdose testen**, **Speichern**. Die Steckdose darf für das lokale Netz kein Passwort verlangen. Eine USV hat Vorrang.
+Ohne USV misst NAS Pulse nur den Prozessor. Hängt der Server an einer Shelly- oder Tasmota-Steckdose, unter **Einstellungen → Strompreis → Messsteckdose** ihre Adresse eintragen (z. B. `http://192.168.1.50`), **Steckdose testen**, **Speichern**. Die Steckdose darf für das lokale Netz kein Passwort verlangen. Eine USV hat Vorrang.
 
 ## Modem einbinden (Sagemcom, z. B. Fiber Box)
 
@@ -274,7 +277,7 @@ nur drosseln.
 ## Grenzen (ehrlich)
 
 - **Strom pro Container ist eine Schätzung**: CPU-Paketleistung über der Grundlast, aufgeteilt nach CPU-Anteil. Platten, Mainboard und Netzteilverluste stecken nicht drin.
-- **Gesamtverbrauch der Steckdose** gibt es nur mit USV (oder einer anderen Messquelle). Ohne USV wird nur die CPU (RAPL) gemessen; unter Einstellungen → Strom lässt sich der restliche Verbrauch (Platten, Mainboard, Netzteil) als fester Wert ergänzen. Bei AMD-CPUs liefert RAPL je nach Kernel keine Werte.
+- **Gesamtverbrauch der Steckdose** gibt es nur mit USV (oder einer anderen Messquelle). Ohne USV wird nur die CPU (RAPL) gemessen; unter Einstellungen → Strompreis lässt sich der restliche Verbrauch (Platten, Mainboard, Netzteil) als fester Wert ergänzen. Bei AMD-CPUs liefert RAPL je nach Kernel keine Werte.
 - **Netzwerk pro Prozess** misst Linux nicht. Pro Container geht es nur für Container mit eigenem Netzwerk (Bridge); Container im Host-Netz laufen unter „Host-Netz“.
 - **Restzeit** gibt es nur, wo sie sich ehrlich bestimmen lässt: Parität/Rebuild, und Prozesse, die eine große Datei sequentiell lesen. Für Downloads, Datenbanken usw. gibt es keine.
 - **Name und Logo:** kommen aus dem Template (Logo von GitHub). Docker-Namen dürfen keine Leerzeichen enthalten, darum heisst der Container `NAS-Pulse`.

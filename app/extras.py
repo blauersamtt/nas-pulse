@@ -463,3 +463,116 @@ class WeeklyReport:
                 if not err:
                     self.last = {"week": week, "ts": time.time()}
                     _save(self.f, self.last)
+
+
+# =========================================================================== Morgen-Bericht
+_WD = (("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"), ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"))
+_MON_EN = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _f(v: float, d: int = 1) -> str:
+    """Zahl mit d Nachkommastellen, auf Deutsch mit Komma."""
+    s = f"{v:.{d}f}"
+    return s.replace(".", ",") if L("de", "en") == "de" else s
+
+
+def _gb(b: float) -> str:
+    return f"{_f(b / 2**30)} GB" if b >= 2**30 else f"{b / 2**20:.0f} MB"
+
+
+def _vol(b: float) -> str:
+    return f"{_f(b / 1e9)} GB" if b >= 1e9 else f"{b / 1e6:.0f} MB"
+
+
+class MorningReport:
+    """Kurzbericht über den Vortag: Spitzen mit Uhrzeit, grösste Verbraucher, Daten, Ausfälle, Meldungen."""
+
+    def __init__(self, engine) -> None:
+        self.e = engine
+        self.f = S.data_dir / "morning.json"
+        self.last: dict = _load(self.f, {})
+
+    def build(self, day: date | None = None) -> tuple[str, str]:
+        e = self.e
+        d = day or date.today() - timedelta(days=1)
+        s = datetime(d.year, d.month, d.day)
+        s_ts, e_ts = int(s.timestamp()), int((s + timedelta(days=1)).timestamp())
+        at = lambda ts: time.strftime("%H:%M", time.localtime(ts))  # noqa: E731
+        st = e.store
+        out: list[str] = []
+
+        cpu, temp = st.peak("cpu", s_ts, e_ts), st.peak("cpu_temp", s_ts, e_ts)
+        if cpu:
+            out.append(L(f"🖥 CPU Ø {cpu['avg']:.0f} %, Spitze {cpu['max']:.0f} % um {at(cpu['ts'])}",
+                         f"🖥 CPU avg {cpu['avg']:.0f}%, peak {cpu['max']:.0f}% at {at(cpu['ts'])}")
+                       + (L(f" · max {temp['max']:.0f} °C um {at(temp['ts'])}", f" · max {temp['max']:.0f} °C at {at(temp['ts'])}") if temp else ""))
+        mem, swap = st.peak("mem", s_ts, e_ts), st.peak("swap", s_ts, e_ts)
+        if mem:
+            out.append(L(f"🧠 RAM Ø {mem['avg']:.0f} %, Spitze {mem['max']:.0f} % um {at(mem['ts'])}",
+                         f"🧠 RAM avg {mem['avg']:.0f}%, peak {mem['max']:.0f}% at {at(mem['ts'])}")
+                       + (f" · Swap max {swap['max']:.0f} %" if swap and swap["max"] >= 5 else ""))
+
+        r = compute_stats(st, "day", d, S.power_extra_w, e.tariff.price(), False)
+        t, cur = r["total"], e.tariff.currency
+        pk, cpu_only = st.peak("ups_w", s_ts, e_ts), False
+        if not pk:
+            pk, cpu_only = st.peak("pkg_w", s_ts, e_ts), True
+        if t["kwh"] is not None:
+            out.append(L(f"⚡ Strom {_f(t['kwh'])} kWh · {_f(t['cost'], 2)} {cur}", f"⚡ Power {_f(t['kwh'])} kWh · {_f(t['cost'], 2)} {cur}")
+                       + (L(f" · Spitze {pk['max']:.0f} W um {at(pk['ts'])}", f" · peak {pk['max']:.0f} W at {at(pk['ts'])}")
+                          + (L(" (nur CPU)", " (CPU only)") if cpu_only else "") if pk else ""))
+
+        gc = [g for g in st.group_day("g_cpu:", s_ts, e_ts, False) if g["avg"] >= 0.5][:3]
+        if gc:
+            out.append(L("🔥 Am meisten CPU: ", "🔥 Most CPU: ") + ", ".join(
+                L(f"{g['name']} Ø {_f(g['avg'])} % (max {g['max']:.0f} %)", f"{g['name']} avg {g['avg']:.1f}% (max {g['max']:.0f}%)") for g in gc))
+        gm = st.group_day("g_mem:", s_ts, e_ts, True)[:3]
+        if gm:
+            out.append(L("📦 Am meisten RAM: ", "📦 Most RAM: ") + ", ".join(
+                L(f"{g['name']} Ø {_gb(g['avg'])} (max {_gb(g['max'])})", f"{g['name']} avg {_gb(g['avg'])} (max {_gb(g['max'])})") for g in gm))
+
+        if t["rx"] is not None:
+            out.append(L(f"↕ Daten: {_vol(t['rx'])} empfangen, {_vol(t['tx'])} gesendet", f"↕ Data: {_vol(t['rx'])} received, {_vol(t['tx'])} sent"))
+        if t["up"] is not None:
+            down = (1 - t["up"] / 100) * t["hours"] * 60
+            out.append("🌐 Internet: " + (L(f"≈ {down:.0f} min Ausfall", f"≈ {down:.0f} min of outages") if down >= 1 else L("keine Ausfälle", "no outages"))
+                       + (L(f", Ø {t['ms']:.0f} ms", f", avg {t['ms']:.0f} ms") if t["ms"] is not None else ""))
+        dt = st.hourly_max_like("disk_t:", s_ts, e_ts)
+        if dt:
+            name, v = max(dt.items(), key=lambda kv: kv[1])
+            out.append(L(f"🌡 Heisseste Platte: {name} {v:.0f} °C", f"🌡 Hottest disk: {name} {v:.0f} °C"))
+
+        ev = st.event_counts(s_ts, e_ts)
+        nc, nw = ev.get("crit", 0), ev.get("warn", 0)
+        if nc or nw:
+            first = next((x["message"] for x in st.events(1000) if s_ts <= x["ts"] < e_ts and x["level"] == ("crit" if nc else "warn")), "")
+            out.append(L(f"⚠ {nc} kritisch, {nw} Warnungen", f"⚠ {nc} critical, {nw} warning{'' if nw == 1 else 's'}")
+                       + (f" – {first[:90]}" if first else ""))
+        else:
+            out.append(L("✅ Keine Warnungen", "✅ No warnings"))
+        bad = [b["name"] for b in e.backups.view() if b["overdue"] or b["status"] == "fail"]
+        if bad:
+            out.append(L("🗄 Backup-Problem: ", "🗄 Backup problem: ") + ", ".join(bad))
+
+        if not cpu:
+            out = [L("Für gestern sind keine Messwerte gespeichert.", "No measurements were stored for yesterday.")]
+        wd = _WD[1 if L("de", "en") == "en" else 0][d.weekday()]
+        title = L(f"NAS Pulse – Gestern ({wd} {d.day}.{d.month}.)", f"NAS Pulse – Yesterday ({wd} {d.day} {_MON_EN[d.month - 1]})")
+        return title, "\n".join(out)
+
+    async def send(self) -> str | None:
+        title, text = await asyncio.to_thread(self.build)
+        return await notify(title, text, "info")
+
+    async def loop(self) -> None:
+        while True:
+            await asyncio.sleep(300)
+            if not (S.morning_report and S.notify_url) or S.demo:
+                continue
+            now = datetime.now()
+            today = now.strftime("%Y-%m-%d")
+            if now.hour >= S.morning_hour and self.last.get("day") != today:
+                err = await self.send()
+                if not err:
+                    self.last = {"day": today, "ts": time.time()}
+                    _save(self.f, self.last)

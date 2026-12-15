@@ -98,6 +98,25 @@ class Store:
                                    (start, end, prefix + "%")).fetchall()
         return {k[len(prefix):]: v for k, v in rows}
 
+    def peak(self, key: str, start: int, end: int) -> dict | None:
+        """Durchschnitt, Spitze und Zeitpunkt der Spitze eines Messwerts im Zeitraum (aus den Rohdaten)."""
+        with self.lock:
+            avg, n = self.db.execute("SELECT AVG(value), COUNT(*) FROM metrics WHERE key=? AND ts>=? AND ts<?", (key, start, end)).fetchone()
+            if not n:
+                return None
+            mx, ts = self.db.execute("SELECT value, ts FROM metrics WHERE key=? AND ts>=? AND ts<? ORDER BY value DESC, ts LIMIT 1",
+                                     (key, start, end)).fetchone()
+        return {"avg": avg, "max": mx, "ts": ts, "n": n}
+
+    def group_day(self, prefix: str, start: int, end: int, per_sample: bool) -> list[dict]:
+        """Verbraucher im Zeitraum: Ø je Messung (per_sample) oder Ø über alle Messzeitpunkte (fehlend = 0)."""
+        with self.lock:
+            rows = self.db.execute("SELECT key, SUM(value), COUNT(*), MAX(value) FROM metrics WHERE ts>=? AND ts<? AND key LIKE ? GROUP BY key",
+                                   (start, end, prefix + "%")).fetchall()
+            total = self.db.execute("SELECT COUNT(DISTINCT ts) FROM metrics WHERE key='cpu' AND ts>=? AND ts<?", (start, end)).fetchone()[0] or 1
+        out = [{"name": k[len(prefix):], "avg": s / (n if per_sample else total), "max": mx} for k, s, n, mx in rows]
+        return sorted(out, key=lambda r: -r["avg"])
+
     def event_counts(self, start: float, end: float) -> dict[str, int]:
         with self.lock:
             return dict(self.db.execute("SELECT level, COUNT(*) FROM events WHERE ts>=? AND ts<? GROUP BY level", (start, end)).fetchall())

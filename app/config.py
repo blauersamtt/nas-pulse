@@ -86,6 +86,12 @@ FIELDS: list[dict] = [
     {"key": "weekly_report", "env": "NP_WEEKLY_REPORT", "group": "notify", "label": Txt("Wochenbericht", "Weekly report"), "type": "bool",
      "help": Txt("Jeden Montag um 8 Uhr: Strom und Kosten, Ausfälle, Spitzenlast, Plattentemperaturen, Speicher, Backups, Updates",
                  "Every Monday at 8 am: power and costs, outages, peak load, disk temperatures, storage, backups, updates")},
+    {"key": "morning_report", "env": "NP_MORNING_REPORT", "group": "notify", "label": Txt("Morgen-Bericht", "Morning report"), "type": "bool",
+     "help": Txt("Jeden Morgen kurz der Vortag: Spitzen bei CPU, RAM und Strom mit Uhrzeit, wer am meisten gebraucht hat, Daten, Ausfälle und Meldungen",
+                 "Every morning a short summary of the previous day: CPU, RAM and power peaks with their time, the biggest consumers, data, outages and alerts")},
+    {"key": "morning_hour", "env": "NP_MORNING_HOUR", "group": "notify", "label": Txt("Morgen-Bericht um", "Send morning report at"),
+     "type": "int", "min": 0, "max": 23, "unit": Txt("Uhr", "o'clock"),
+     "help": Txt("Stunde (0–23) in der Zeitzone des Servers", "Hour (0–23) in the server's time zone")},
     {"key": "backup_max_days", "env": "NP_BACKUP_MAX_DAYS", "group": "backup", "label": Txt("Warnen, wenn kein Backup seit", "Warn if no backup for"),
      "type": "float", "min": 0.5, "max": 60, "step": 0.5, "unit": Txt("Tagen", "days"),
      "help": Txt("Gilt für alle Backups, die beim Melden keinen eigenen Wert (?days=7) mitschicken",
@@ -189,6 +195,8 @@ class Settings:
         # Benachrichtigung (ntfy, Gotify, Discord) und Wochenbericht
         self.notify_url = _env("NP_NOTIFY_URL", "")
         self.weekly_report = _env("NP_WEEKLY_REPORT", "1") == "1"
+        self.morning_report = _env("NP_MORNING_REPORT", "0") == "1"
+        self.morning_hour = max(0, min(23, int(float(_env("NP_MORNING_HOUR", "7") or 7))))
 
         # Messsteckdose (Shelly/Tasmota) als Strommessung ohne USV; Backup-Wächter
         self.plug_url = _env("NP_PLUG_URL", "")

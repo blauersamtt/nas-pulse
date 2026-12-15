@@ -57,7 +57,9 @@ class Demo:
                         "net_rx": (0.4 + 6 * evening) * 1e6 * rnd.uniform(0.8, 1.2), "net_tx": (0.1 + 2.2 * evening) * 1e6 * rnd.uniform(0.8, 1.2),
                         "inet_ms": 11 + rnd.uniform(-1.5, 3), "inet_up": 1,
                         "g_cpu:plex": 2 + 22 * evening, "g_cpu:tdarr": 1 + 9 * night + 6 * evening, "g_cpu:immich": 1.5 + 3 * night,
-                        "g_cpu:shfs": 0.5 + 4 * night, "g_w:plex": 1 + 24 * evening, "g_w:tdarr": 0.5 + 12 * night}
+                        "g_cpu:shfs": 0.5 + 4 * night, "g_w:plex": 1 + 24 * evening, "g_w:tdarr": 0.5 + 12 * night,
+                        "g_mem:immich": (3.4 + 1.2 * night) * GB, "g_mem:plex": (1.6 + 2.2 * evening) * GB,
+                        "g_mem:tdarr": (0.9 + 1.8 * night) * GB, "g_mem:Home Assistant": 1.1 * GB + rnd.uniform(-5e7, 5e7)}
                 rows += [(ts, k, round(max(0.0, v), 2)) for k, v in vals.items()]
                 age_d = (now - ts) / 86400
                 rows += [(ts, "cap_used:array", 33.9e12 - age_d * 41e9 + rnd.uniform(-2e9, 2e9)), (ts, "cap_size:array", 42e12),
@@ -207,6 +209,7 @@ class Demo:
                           "cpus": [{"n": 16 + j, "pct": round(min(100, total * 1.15 + random.uniform(-6, 15)), 1), "mhz": int(3700 + random.uniform(-200, 50))}]})
         throttling = temp >= 98.5
         pkg = 28 + total * 1.6 + random.uniform(-3, 3)
+        memu = _w(42.7, 1.2, 45, 0.15) * GB  # belegter RAM schwankt leicht
         self.net_tot[0] += 95e6 * 2
         self.net_tot[1] += 22e6 * 2
         out = {
@@ -227,7 +230,7 @@ class Demo:
                     "iowait": round(_w(9, 6, 40, 2), 1), "steal": 0.0, "load": [round(busy / 100, 2), round(busy / 105, 2), round(busy / 110, 2)],
                     "mhz_avg": 4351, "mhz_max": 4851, "threads": 24, "cores_phys": 16, "hybrid": True, "cores": cores,
                     "throttling": throttling, "throttle_delta": 3 if throttling else 0, "throttle_total": 1873, "last_throttle_ts": time.time() - 4},
-            "mem": {"total": 64 * GB, "available": 21.3 * GB, "used": 42.7 * GB, "percent": 66.7, "cached": 18 * GB, "shmem": 1.1 * GB,
+            "mem": {"total": 64 * GB, "available": 64 * GB - memu, "used": memu, "percent": round(memu / (64 * GB) * 100, 1), "cached": 18 * GB, "shmem": 1.1 * GB,
                     "zfs_arc": 8.2 * GB, "swap_total": 0, "swap_used": 0, "swap_percent": 0.0},
             "power": {"zones": [{"name": "package-0", "top": True, "watts": round(pkg, 1)}, {"name": "core", "top": False, "watts": round(pkg * 0.82, 1)},
                                 {"name": "uncore", "top": False, "watts": round(_w(2.5, 1.5, 20), 1)}],

@@ -37,7 +37,7 @@ from .tariff import Tariff
 from .unifi import UniFi, describe_error as unifi_error
 from .modem import Modem, fetch_modem, describe_error as modem_error
 from .disks import DiskWatch
-from .extras import Backups, ImageUpdates, Plug, WeeklyReport, duplicacy_report, fetch_plug, plug_error
+from .extras import Backups, ImageUpdates, MorningReport, Plug, WeeklyReport, duplicacy_report, fetch_plug, plug_error
 from .fans import FanControl
 from .remotes import Remotes
 from .rules import RuleEngine, metric_list, metrics as rule_metrics, validate as validate_rules
@@ -45,7 +45,7 @@ from .rules import RuleEngine, metric_list, metrics as rule_metrics, validate as
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -101,6 +101,7 @@ class Engine:
         self.updates = ImageUpdates(None if self.demo else self.docker)
         self.updates.on_event = self.event
         self.report = WeeklyReport(self)
+        self.morning = MorningReport(self)
         self.fans = FanControl(demo=bool(self.demo))
         self.fans.on_event = self.event
         self.rules = RuleEngine(self)
@@ -129,7 +130,7 @@ class Engine:
     # ------------------------------------------------------------------ Schleifen
     async def start(self) -> None:
         self.tasks = [asyncio.create_task(self._guard(f)) for f in (self.fast_loop, self.docker_loop, self.slow_loop, self.inet_loop, self.security_loop, self.tariff.loop, self.unifi.loop, self.modem.loop,
-                                                                    self.plug.loop, self.backups.loop, self.updates.loop, self.report.loop,
+                                                                    self.plug.loop, self.backups.loop, self.updates.loop, self.report.loop, self.morning.loop,
                                                                     self.remotes.loop)]
 
     async def _guard(self, fn) -> None:
@@ -485,6 +486,12 @@ class Engine:
                 v[f"g_cpu:{g['name']}"] = g["cpu"]
             if (g.get("power_w") or 0) >= 0.3:
                 v[f"g_w:{g['name']}"] = g["power_w"]
+        # RAM der grössten Verbraucher (für den Morgen-Bericht): höchstens 8, ab 256 MB
+        for g in sorted(snap["groups"], key=lambda g: -(g.get("mem") or 0))[:8]:
+            if (g.get("mem") or 0) >= 256 * 2**20:
+                v[f"g_mem:{g['name']}"] = g["mem"]
+        if snap["mem"].get("swap_total"):
+            v["swap"] = snap["mem"].get("swap_percent")
         for d in ((snap["disks"].get("unraid") or {}).get("devices") or []):
             if d["temp"] is not None:
                 v[f"disk_t:{d['name']}"] = d["temp"]
@@ -918,16 +925,16 @@ async def updates_check(request: Request):
 
 
 @app.get("/api/report/preview")
-async def report_preview(request: Request):
+async def report_preview(request: Request, kind: str = "week"):
     require(request)
-    title, text = await asyncio.to_thread(engine.report.build)
+    title, text = await asyncio.to_thread((engine.morning if kind == "morning" else engine.report).build)
     return {"title": title, "text": text}
 
 
 @app.post("/api/report/send")
-async def report_send(request: Request):
+async def report_send(request: Request, kind: str = "week"):
     require_setting(request)
-    err = await engine.report.send()
+    err = await (engine.morning if kind == "morning" else engine.report).send()
     if err:
         raise HTTPException(502, err)
     return {"ok": True}

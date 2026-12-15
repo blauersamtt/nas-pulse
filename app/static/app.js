@@ -73,6 +73,7 @@ const IC = {
   settings: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/>',
   cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
+  memory: '<rect x="2" y="7" width="20" height="10" rx="1.5"/><path d="M6 10.5v3M10 10.5v3M14 10.5v3M18 10.5v3M6 17v3M10 17v3M14 17v3M18 17v3"/>',
   services: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
   processes: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
   network: '<path d="m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16"/>',
@@ -842,7 +843,7 @@ PAGES.overview = {
     <div class="grid g12 mb">
       <div class="panel s4"><div class="panel-h">${L('Zustand', 'Health')} ${info(L('Gesundheits-Score aus Platten, Temperaturen, Parität und Containern. Wird alle 5 Minuten neu berechnet.', 'Health score based on disks, temperatures, parity and containers. Recalculated every 5 minutes.'))}<span class="right" data-slot="gtag"></span></div>
         <div data-slot="gauge"></div><div class="status-list" data-slot="status"></div></div>
-      <div class="panel s8"><div class="panel-h">${L('Letzte 24 Stunden', 'Last 24 hours')} <span class="note" data-slot="hbnote"></span><span class="right">${seg('hbm', [['cpu', 'CPU'], ['pw', L('Strom', 'Power')]], S.hbMetric)}</span></div>
+      <div class="panel s8"><div class="panel-h">${L('Letzte 24 Stunden', 'Last 24 hours')} <span class="note" data-slot="hbnote"></span><span class="right">${seg('hbm', [['cpu', 'CPU'], ['mem', 'RAM'], ['pw', L('Strom', 'Power')]], S.hbMetric)}</span></div>
         <div data-slot="hb"><div class="empty">${L('lade Verlauf…', 'loading history…')}</div></div></div>
     </div>
     <div class="panel mb"><div class="panel-h">${L('Was passiert gerade – und warum?', "What's happening right now – and why?")} <span class="note" data-slot="inote"></span></div><div class="insights cols" data-slot="insights" data-hold data-grow></div></div>
@@ -851,14 +852,14 @@ PAGES.overview = {
       <div class="panel s7"><div class="panel-h">${L('Last nach Tageszeit', 'Load by time of day')} ${info(L('Durchschnittliche CPU-Last der letzten 7 Tage – zeigt, wann Plex, Backups, Mover & Co. laufen.', 'Average CPU load over the last 7 days – shows when Plex, backups, the mover & co. run.'))}<span class="heat-legend" aria-hidden="true">${L('wenig', 'low')} ${[0, 1, 2, 3, 4].map((l) => `<i style="background:var(--heat-${l})"></i>`).join('')} ${L('viel', 'high')}</span></div>
         <div data-slot="heat"><div class="empty">${L('lade Verlauf…', 'loading history…')}</div></div><div class="muted small" data-slot="heatnote" style="margin-top:12px"></div></div>
     </div>
-    <div class="panel mb"><div class="panel-h">Live <span class="note">${L('letzte 10 Minuten', 'last 10 minutes')}</span><span class="right">${seg('live', [['cpu', 'CPU'], ['pw', L('Strom', 'Power')], ['net', L('Netzwerk', 'Network')]], S.live)}</span></div>
+    <div class="panel mb"><div class="panel-h">Live <span class="note">${L('letzte 10 Minuten', 'last 10 minutes')}</span><span class="right">${seg('live', [['cpu', 'CPU'], ['mem', 'RAM'], ['pw', L('Strom', 'Power')], ['net', L('Netzwerk', 'Network')]], S.live)}</span></div>
       <canvas class="chart tall" id="ch-o-live"></canvas><div data-slot="livelegend"></div></div>
     <div class="panel"><div class="panel-h">${L('Wer verbraucht gerade was?', "Who's using what right now?")} <span class="note">${L('Zeile anklicken → Prozesse, Restzeit & Eingriffe', 'Click a row → processes, time left & actions')}</span>
       <span class="right">${seg('scope', [['all', L('Alle', 'All')], ['container', 'Docker'], ['vm', 'VMs'], ['system', 'System']], S.scope)}</span></div><div data-slot="consumers" data-hold data-grow></div></div>`,
   init() { this.loadHist(); S.timer = setInterval(() => this.loadHist(), 300000); },
   async loadHist() {
     try {
-      const [d1, d7] = await Promise.all([api('/api/history?keys=cpu,pkg_w,ups_w&range=86400'), api('/api/history?keys=cpu&range=604800')]);
+      const [d1, d7] = await Promise.all([api('/api/history?keys=cpu,mem,pkg_w,ups_w&range=86400'), api('/api/history?keys=cpu&range=604800')]);
       if (S.page !== 'overview') return;
       S.h24 = d1; this.drawHours();
       const acc = Array.from({ length: 4 }, () => Array.from({ length: 7 }, () => [0, 0]));
@@ -870,8 +871,8 @@ PAGES.overview = {
   },
   drawHours() {
     const d = S.h24; if (!d) return;
-    const pw = S.hbMetric === 'pw', ups = (d.series.ups_w || []).length > 0;
-    const key = pw ? (ups ? 'ups_w' : 'pkg_w') : 'cpu';
+    const pw = S.hbMetric === 'pw', mm = S.hbMetric === 'mem', ups = (d.series.ups_w || []).length > 0;
+    const key = pw ? (ups ? 'ups_w' : 'pkg_w') : mm ? 'mem' : 'cpu';
     const h0 = Math.floor(now() / 3600) * 3600 - 23 * 3600;
     const hrs = Array.from({ length: 24 }, () => ({ s: 0, n: 0, mx: 0, c: 0, cn: 0 }));
     for (const [ts, v, mx] of d.series[key] || []) { const i = Math.floor((ts - h0) / 3600); if (i >= 0 && i < 24) { hrs[i].s += v; hrs[i].n++; hrs[i].mx = Math.max(hrs[i].mx, mx); } }
@@ -882,7 +883,7 @@ PAGES.overview = {
       const t = h0 + i * 3600, v = h.n ? h.s / h.n : null;
       const rows = v == null ? [[L('Daten', 'Data'), L('keine', 'none')]] : pw
         ? [[L('Ø Leistung', 'Avg power'), n0(v) + ' W'], [L('Spitze', 'Peak'), n0(h.mx) + ' W'], [L('Energie', 'Energy'), n1(v / 1000, 2) + ' kWh'], [L('Kosten', 'Cost'), money((v / 1000) * price)]]
-        : [[L('Ø CPU', 'Avg CPU'), n0(v) + ' %'], [L('Spitze', 'Peak'), n0(h.mx) + ' %']];
+        : [[mm ? L('Ø RAM', 'Avg RAM') : L('Ø CPU', 'Avg CPU'), n0(v) + ' %'], [L('Spitze', 'Peak'), n0(h.mx) + ' %']];
       return { v, label: i % 3 === 0 || i === 23 ? (i === 23 ? L('jetzt', 'now') : new Date(t * 1000).getHours().toString().padStart(2, '0')) : '',
         aria: `${hh(t)}: ${v == null ? L('keine Daten', 'no data') : n0(v) + unit}`,
         tip: `<p><span>${hh(t)} – ${hh(t + 3600)}</span>${i === 23 ? `<em class="tag" style="background:rgba(255,255,255,.2);color:inherit">${L('läuft', 'in progress')}</em>` : ''}</p><dl>${rows.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl>` };
@@ -892,7 +893,7 @@ PAGES.overview = {
     const max = pw ? niceMax(Math.max(10, ...vals) * 1.08) : Math.min(100, niceMax(Math.max(10, ...vals) * 1.08));
     hbars($('#page [data-slot="hb"]'), cols, { max, avg, avgLabel: `Ø ${n0(avg)}${unit}`, fmtAxis: (v) => n0(v) + (pw ? ' W' : ' %') });
     const tot = pw && vals.length ? vals.reduce((a, b) => a + b, 0) / 1000 : null;
-    setSlot('hbnote', pw ? (tot != null ? `${n1(tot, 1)} kWh · ${money(tot * price)} in 24 h${ups ? '' : L(' (nur CPU)', ' (CPU only)')}` : '') : (avg != null ? L(`Ø ${n0(avg)} % CPU-Last`, `avg ${n0(avg)} % CPU load`) : ''));
+    setSlot('hbnote', pw ? (tot != null ? `${n1(tot, 1)} kWh · ${money(tot * price)} in 24 h${ups ? '' : L(' (nur CPU)', ' (CPU only)')}` : '') : (avg != null ? (mm ? L(`Ø ${n0(avg)} % RAM belegt`, `avg ${n0(avg)} % RAM used`) : L(`Ø ${n0(avg)} % CPU-Last`, `avg ${n0(avg)} % CPU load`)) : ''));
   },
   update(s) {
     const cpu = s.cpu, mem = s.mem, sens = s.sensors, pw = s.power, inet = s.internet, sec = s.security || {}, b = S.buf;
@@ -908,8 +909,8 @@ PAGES.overview = {
         sub: `${delta(old ? cpu.total - avgOld('cpu') : null, L(' Pkt', ' pts'), vs)}${t != null ? `<span>${n0(t)} °C</span>` : ''}${cpu.throttling ? `<span class="tag crit">${L('drosselt', 'throttling')}</span>` : ''}`,
         alarm: cpu.throttling || (t != null && t >= crit - 3), viz: { type: 'spark', values: sample('cpu', 8) }, more: L('Kerne & Temperatur', 'Cores & temperature'), go: 'cpu' },
       { id: 'mem', tone: 'mint', label: L('Arbeitsspeicher', 'Memory'), tip: L('Belegter RAM inkl. Docker. ZFS-ARC zählt als frei, weil er bei Bedarf schrumpft.', 'Used RAM incl. Docker. ZFS ARC counts as free because it shrinks when needed.'), value: mem.percent, fmt: n0, unit: '%',
-        sub: `<span>${L(`${fmtB(mem.used)} von ${fmtB(mem.total)}`, `${fmtB(mem.used)} of ${fmtB(mem.total)}`)}</span>`, alarm: mem.percent >= 90, viz: { type: 'ring', value: mem.percent }, more: L('Prozesse', 'Processes'), go: 'processes' },
-      { id: 'pw', tone: 'lemon', label: L('Stromverbrauch', 'Power consumption'), tip: pw.total_w != null ? (pw.total_src === 'plug' ? L('Gesamtverbrauch laut Messsteckdose.', 'Total consumption according to the smart plug.') : L('Gesamtverbrauch laut USV.', 'Total consumption according to the UPS.')) : wextra ? L(`Geschätzt: Prozessor (gemessen) + ${n0(wextra)} W für Platten, Mainboard und Netzteil (Einstellungen → Strom).`, `Estimated: processor (measured) + ${n0(wextra)} W for disks, mainboard and power supply (Settings → Electricity price).`) : L('Nur der Prozessor (Intel RAPL). Gesamtverbrauch gibt es mit einer USV, oder trag unter Einstellungen → Strom den restlichen Verbrauch ein.', 'Processor only (Intel RAPL). For total consumption, connect a UPS or enter the remaining consumption under Settings → Electricity price.'), value: watts, fmt: n0, unit: ' W',
+        sub: `<span>${L(`${fmtB(mem.used)} von ${fmtB(mem.total)}`, `${fmtB(mem.used)} of ${fmtB(mem.total)}`)}</span>`, alarm: mem.percent >= 90, viz: { type: 'ring', value: mem.percent }, more: L('RAM & Verbraucher', 'Memory & consumers'), go: 'memory' },
+      { id: 'pw', tone: 'lemon', label: L('Stromverbrauch', 'Power consumption'), tip: pw.total_w != null ? (pw.total_src === 'plug' ? L('Gesamtverbrauch laut Messsteckdose.', 'Total consumption according to the smart plug.') : L('Gesamtverbrauch laut USV.', 'Total consumption according to the UPS.')) : wextra ? L(`Geschätzt: Prozessor (gemessen) + ${n0(wextra)} W für Platten, Mainboard und Netzteil (Einstellungen → Strompreis).`, `Estimated: processor (measured) + ${n0(wextra)} W for disks, mainboard and power supply (Settings → Electricity price).`) : L('Nur der Prozessor (Intel RAPL). Gesamtverbrauch gibt es mit einer USV, oder trag unter Einstellungen → Strompreis den restlichen Verbrauch ein.', 'Processor only (Intel RAPL). For total consumption, connect a UPS or enter the remaining consumption under Settings → Electricity price.'), value: watts, fmt: n0, unit: ' W',
         sub: `${delta(old && watts != null ? watts - avgOld(wkey) : null, ' W', vs)}<span>${watts != null ? money((watts * 24) / 1000 * (s.price_kwh || 0.3)) + L('/Tag', '/day') : L('keine Messung', 'no reading')}</span>`,
         viz: { type: 'bars', values: sample(wkey, 5).map((v) => v + wextra) }, more: L('Strom & Kosten', 'Power & costs'), go: 'power' },
       { id: 'net', tone: 'coral', label: L('Netzwerk ↓', 'Network ↓'), tip: L('Empfangen über alle echten Netzwerkkarten. Darunter: gesendet.', 'Received across all physical network cards. Below: sent.'), value: big ? rxM / 1000 : rxM, fmt: big ? (v) => n1(v, 2) : (v) => (v < 10 ? n1(v) : n0(v)), unit: big ? ' Gbit/s' : ' Mbit/s',
@@ -943,8 +944,9 @@ PAGES.overview = {
 
     // lokale Variable heißt LV (nicht L), damit sie die Übersetzungsfunktion L() nicht verdeckt
     const LV = S.live;
-    const live = chart('ch-o-live', LV === 'cpu' ? { max: 100, span: 600, fmt: (v) => n0(v) } : LV === 'pw' ? { span: 600, fmt: (v) => n0(v) + ' W' } : { span: 600, fmt: (v) => fmtBits(v).replace('/s', '') });
+    const live = chart('ch-o-live', LV === 'cpu' || LV === 'mem' ? { max: 100, span: 600, fmt: (v) => n0(v) } : LV === 'pw' ? { span: 600, fmt: (v) => n0(v) + ' W' } : { span: 600, fmt: (v) => fmtBits(v).replace('/s', '') });
     const ser = LV === 'cpu' ? [{ label: 'CPU %', color: COL.cpu, data: b.map((x) => [x.t, x.cpu]), fill: true }, { label: L('IO-Wait %', 'I/O wait %'), color: COL.io, data: b.map((x) => [x.t, x.iowait]) }, { label: 'Temp °C', color: COL.temp, data: b.map((x) => [x.t, x.temp]) }]
+      : LV === 'mem' ? [{ label: 'RAM %', color: COL.mem, data: b.map((x) => [x.t, x.mem]), fill: true }, { label: 'Swap %', color: COL.temp, data: b.map((x) => [x.t, x.swap]) }]
       : LV === 'pw' ? [{ label: L('CPU-Paket', 'CPU package'), color: COL.pkg, data: b.map((x) => [x.t, x.pkg]), fill: true }, { label: L('Gesamt (USV)', 'Total (UPS)'), color: COL.ups, data: b.map((x) => [x.t, x.ups]) }]
         : [{ label: L('Empfangen', 'Received'), color: COL.rx, data: b.map((x) => [x.t, x.rx]), fill: true }, { label: L('Gesendet', 'Sent'), color: COL.tx, data: b.map((x) => [x.t, x.tx]) }];
     live?.set(ser);
@@ -991,6 +993,83 @@ PAGES.cpu = {
       { label: L('IO-Wait %', 'I/O wait %'), color: COL.io, data: b.map((x) => [x.t, x.iowait]) }, { label: 'Temp °C', color: COL.temp, data: b.map((x) => [x.t, x.temp]) }]);
     chart('ch-c-pw', { span: 600, fmt: (v) => n0(v) + ' W' })?.set([{ label: L('CPU-Paket', 'CPU package'), color: COL.pkg, data: b.map((x) => [x.t, x.pkg]), fill: true }]);
     setSlot('top', groupTable(sticky('cpu', s.groups.filter((g) => g.cpu >= 0.05), (g) => g.key, gscore), { limit: 20 }));
+  },
+};
+
+PAGES.memory = {
+  title: L('Arbeitsspeicher', 'Memory'),
+  sub: L('Wie voll der RAM ist, wer ihn belegt und wann es eng wird.', 'How full your RAM is, who is using it and when it gets tight.'),
+  mount: () => `<div class="panel mb" data-slot="head"></div>
+    <div class="grid g12 mb">
+      <div class="panel s5"><div class="panel-h">${L('Wer belegt den RAM?', 'Who is using RAM?')} ${info(L('Anteile am gesamten RAM. Der graue Rest ist frei oder Datei-Cache, den Linux bei Bedarf sofort freigibt.', 'Shares of total RAM. The gray remainder is free or file cache, which Linux releases immediately when needed.'))}</div><div data-slot="donut"></div></div>
+      <div class="panel s7"><div class="panel-h">${L('Letzte 24 Stunden', 'Last 24 hours')} <span class="note" data-slot="hbnote"></span></div>
+        <div data-slot="hb"><div class="empty">${L('lade Verlauf…', 'loading history…')}</div></div></div>
+    </div>
+    <div class="panel mb"><h2>${L('Verlauf (10 min)', 'History (10 min)')}</h2><canvas class="chart tall" id="ch-m-mem"></canvas><div data-slot="mlegend"></div></div>
+    <div class="panel"><h2>${L('RAM-Verbraucher', 'Memory consumers')}</h2><div data-slot="top" data-hold data-grow></div></div>`,
+  init() { this.loadHist(); S.timer = setInterval(() => this.loadHist(), 300000); },
+  async loadHist() {
+    try {
+      const d = await api('/api/history?keys=mem&range=86400');
+      if (S.page !== 'memory') return;
+      this.h = d; this.drawHours();
+      if (S.snap) this.update(S.snap);
+    } catch (e) { console.error(e); }
+  },
+  peak() {
+    let best = null;
+    for (const [ts, , mx] of this.h?.series.mem || []) if (!best || mx > best[1]) best = [ts, mx];
+    return best;
+  },
+  drawHours() {
+    const ser = this.h?.series.mem || [];
+    const h0 = Math.floor(now() / 3600) * 3600 - 23 * 3600;
+    const hrs = Array.from({ length: 24 }, () => ({ s: 0, n: 0, mx: 0 }));
+    for (const [ts, v, mx] of ser) { const i = Math.floor((ts - h0) / 3600); if (i >= 0 && i < 24) { hrs[i].s += v; hrs[i].n++; hrs[i].mx = Math.max(hrs[i].mx, mx); } }
+    const hh = (t) => new Date(t * 1000).toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit' });
+    const cols = hrs.map((h, i) => {
+      const t = h0 + i * 3600, v = h.n ? h.s / h.n : null;
+      const rows = v == null ? [[L('Daten', 'Data'), L('keine', 'none')]] : [[L('Ø RAM', 'Avg RAM'), n0(v) + ' %'], [L('Spitze', 'Peak'), n0(h.mx) + ' %']];
+      return { v, label: i % 3 === 0 || i === 23 ? (i === 23 ? L('jetzt', 'now') : new Date(t * 1000).getHours().toString().padStart(2, '0')) : '',
+        aria: `${hh(t)}: ${v == null ? L('keine Daten', 'no data') : n0(v) + ' %'}`,
+        tip: `<p><span>${hh(t)} – ${hh(t + 3600)}</span></p><dl>${rows.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl>` };
+    });
+    const vals = cols.map((c) => c.v).filter((v) => v != null);
+    const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+    hbars($('#page [data-slot="hb"]'), cols, { max: Math.min(100, niceMax(Math.max(10, ...vals) * 1.08)), avg, avgLabel: `Ø ${n0(avg)} %`, fmtAxis: (v) => n0(v) + ' %' });
+    const pk = this.peak();
+    setSlot('hbnote', pk ? L(`Spitze ${n0(pk[1])} % um ${hh(pk[0])}`, `peak ${n0(pk[1])} % at ${hh(pk[0])}`) : '');
+  },
+  update(s) {
+    const m = s.mem, arc = m.zfs_arc || 0, apps = Math.max(0, m.used - arc);
+    const sumK = (k) => s.groups.filter((g) => g.kind === k).reduce((a, g) => a + (g.mem || 0), 0);
+    const dock = sumK('container'), vms = sumK('vm'), pk = this.peak();
+    const st = (l, v, cls = '') => `<div class="stat"><div class="l">${l}</div><div class="v ${cls}">${v}</div></div>`;
+    setSlot('head', `<div class="panel-h">${L(`${fmtB(m.total)} Arbeitsspeicher`, `${fmtB(m.total)} of memory`)}</div><div class="stat-row">
+      ${st(L('Belegt', 'Used'), n1(m.percent) + ' %', m.percent >= 90 ? 'crit' : m.percent >= 80 ? 'warn' : '')}
+      ${st(L('Belegt / gesamt', 'Used / total'), `${fmtB(m.used)} / ${fmtB(m.total)}`)}
+      ${st(L('Verfügbar', 'Available'), fmtB(m.available))}
+      ${st(L('Datei-Cache', 'File cache'), fmtB(m.cached))}
+      ${m.zfs_arc != null ? st(L('ZFS-Cache (ARC)', 'ZFS cache (ARC)'), fmtB(arc)) : ''}
+      ${st(L('Gemeinsam / tmpfs', 'Shared / tmpfs'), fmtB(m.shmem || 0))}
+      ${dock ? st('Docker', fmtB(dock)) : ''}
+      ${vms ? st('VMs', fmtB(vms)) : ''}
+      ${st('Swap', m.swap_total ? `${fmtB(m.swap_used)} / ${fmtB(m.swap_total)}` : L('keiner', 'none'), m.swap_percent > 50 ? 'warn' : '')}
+      ${st(L('Spitze 24 h', 'Peak 24 h'), pk ? `${n0(pk[1])} %` : '–', pk && pk[1] >= 90 ? 'warn' : '')}
+      </div>${m.percent >= 90 ? `<div class="insight">${sevHtml('crit')}<div class="head"><b>${L(`Der RAM ist zu ${n0(m.percent)} % belegt.`, `RAM is ${n0(m.percent)} % full.`)}</b></div><div class="detail">${L('Wird es noch enger, lagert Linux auf Swap aus oder beendet Prozesse (OOM-Killer). Unten siehst du, wer am meisten belegt. Bei Containern hilft ein Speicherlimit.', 'If it gets any tighter, Linux swaps out or kills processes (OOM killer). Below you can see who is using the most. For containers, a memory limit helps.')}</div></div>` : ''}`);
+    const pct = (b) => (b / m.total) * 100;
+    const gs = s.groups.filter((g) => g.mem > 0).sort((a, c) => c.mem - a.mem).slice(0, 4);
+    let top = gs.map((g, i) => ({ label: g.name, v: pct(g.mem), color: PAL[i] }));
+    const appsP = pct(apps), topSum = top.reduce((a, p) => a + p.v, 0);
+    if (topSum > appsP && topSum > 0) top = top.map((p) => ({ ...p, v: (p.v * appsP) / topSum }));
+    const parts = [...top, { label: L('Sonstige Programme', 'Other programs'), v: Math.max(0, appsP - top.reduce((a, p) => a + p.v, 0)), color: 'var(--c5)' }];
+    if (arc) parts.push({ label: L('ZFS-Cache', 'ZFS cache'), v: pct(arc), color: 'var(--c2)' });
+    donut($('#page [data-slot="donut"]'), parts, m.percent, L('belegt', 'used'));
+    const b = S.buf, sw = b.some((x) => x.swap != null);
+    const ser = [{ label: 'RAM %', color: COL.mem, data: b.map((x) => [x.t, x.mem]), fill: true }, ...(sw ? [{ label: 'Swap %', color: COL.temp, data: b.map((x) => [x.t, x.swap]) }] : [])];
+    chart('ch-m-mem', { max: 100, span: 600, fmt: (v) => n0(v) })?.set(ser);
+    setSlot('mlegend', legend(ser.map((x) => [x.label, x.color])));
+    setSlot('top', groupTable(sticky('mem', s.groups.filter((g) => g.mem >= 50 * 2 ** 20), (g) => g.key, (g) => g.mem / 1e8), { limit: 20 }));
   },
 };
 
@@ -1484,7 +1563,7 @@ const SETTINGS = {
   },
   renderGroup(group) {
     const box = $(`#page [data-slot="sg-${group}"]`); if (!box || !this.st) return;
-    box.innerHTML = group === 'notify' ? this.form('notify', `<button class="btn small" type="button" data-ntest>${L('Testnachricht senden', 'Send test message')}</button><button class="btn small" type="button" data-act="rp:preview">${L('Wochenbericht ansehen', 'View weekly report')}</button><button class="btn small" type="button" data-act="rp:send">${L('Wochenbericht jetzt senden', 'Send weekly report now')}</button>`) + '<div data-slot="rp-prev"></div>'
+    box.innerHTML = group === 'notify' ? this.form('notify', `<button class="btn small" type="button" data-ntest>${L('Testnachricht senden', 'Send test message')}</button><button class="btn small" type="button" data-act="rp:preview">${L('Wochenbericht ansehen', 'View weekly report')}</button><button class="btn small" type="button" data-act="rp:send">${L('Wochenbericht jetzt senden', 'Send weekly report now')}</button><button class="btn small" type="button" data-act="rp:mpreview">${L('Morgen-Bericht ansehen', 'View morning report')}</button><button class="btn small" type="button" data-act="rp:msend">${L('Morgen-Bericht jetzt senden', 'Send morning report now')}</button>`) + '<div data-slot="rp-prev"></div>'
       : group === 'strom' ? this.form('strom', `<button class="btn small" type="button" data-ptest>${L('Steckdose testen', 'Test smart plug')}</button>`)
       : group === 'modem' ? this.form('modem', `<button class="btn small" type="button" data-mtest>${L('Verbindung testen', 'Test connection')}</button>`)
       : group === 'unifi' ? this.form('unifi', `<button class="btn small" type="button" data-utest>${L('Verbindung testen', 'Test connection')}</button>`) : this.form(group);
@@ -1661,15 +1740,15 @@ PAGES.power = {
           <span class="s">${x.kwh != null ? n1(x.kwh, x.kwh < 10 ? 2 : 1) + ' kWh' : L('noch keine Daten', 'no data yet')}</span>
           ${x.forecast ? `<span class="s">${L('Hochrechnung', 'Projected')} ${m(x.forecast.cost)}</span>` : ''}</button>`; }).join(''));
       const src = r.year.source;
-      setSlot('costnote', src === 'ups' ? (S.snap?.power?.total_src === 'plug' ? L('Gemessen von der Messsteckdose.', 'Measured by the smart plug.') : L('Gemessen von der USV.', 'Measured by the UPS.')) : src === 'pkg' ? (r.extra_w ? L(`Prozessor gemessen + ${n0(r.extra_w)} W restlicher Verbrauch (Einstellungen → Strom).`, `Processor measured + ${n0(r.extra_w)} W other consumption (Settings → Electricity price).`)
-        : L('Nur der Prozessor ist gemessen – Platten, Mainboard und Netzteil fehlen. Unter Einstellungen → Strom „Restlicher Verbrauch“ eintragen, dann stimmen die Kosten besser.', 'Only the processor is measured — disks, motherboard and power supply are missing. Enter “Other consumption” under Settings → Electricity price for more accurate costs.')) : '');
+      setSlot('costnote', src === 'ups' ? (S.snap?.power?.total_src === 'plug' ? L('Gemessen von der Messsteckdose.', 'Measured by the smart plug.') : L('Gemessen von der USV.', 'Measured by the UPS.')) : src === 'pkg' ? (r.extra_w ? L(`Prozessor gemessen + ${n0(r.extra_w)} W restlicher Verbrauch (Einstellungen → Strompreis).`, `Processor measured + ${n0(r.extra_w)} W other consumption (Settings → Electricity price).`)
+        : L('Nur der Prozessor ist gemessen – Platten, Mainboard und Netzteil fehlen. Unter Einstellungen → Strompreis „Restlicher Verbrauch“ eintragen, dann stimmen die Kosten besser.', 'Only the processor is measured — disks, motherboard and power supply are missing. Enter “Other consumption” under Settings → Electricity price for more accurate costs.')) : '');
     } catch (e) { console.warn(e); }
   },
   update(s) {
     const pw = s.power, ups = pw.ups, price = s.price_kwh || 0.3;
     const total = pw.total_w ?? pw.est_total_w;
     const k = [];
-    k.push(`<div class="kpi"><div class="lbl">${L('Gesamtverbrauch', 'Total consumption')}</div><div class="val">${total != null ? n0(total) + '<small> W</small>' : '–'}</div><div class="sub">${pw.total_w != null ? (pw.total_src === 'plug' ? L(`gemessen von der Steckdose (${esc(pw.plug?.kind || '')})`, `measured by the smart plug (${esc(pw.plug?.kind || '')})`) : L('gemessen von der USV', 'measured by the UPS')) : total != null ? L(`geschätzt: CPU + ${n0(pw.extra_w)} W Rest`, `estimated: CPU + ${n0(pw.extra_w)} W other`) : L('nur mit USV messbar oder Rest unter Einstellungen → Strom eintragen', 'measurable only with a UPS, or enter other consumption under Settings → Electricity price')}</div></div>`);
+    k.push(`<div class="kpi"><div class="lbl">${L('Gesamtverbrauch', 'Total consumption')}</div><div class="val">${total != null ? n0(total) + '<small> W</small>' : '–'}</div><div class="sub">${pw.total_w != null ? (pw.total_src === 'plug' ? L(`gemessen von der Steckdose (${esc(pw.plug?.kind || '')})`, `measured by the smart plug (${esc(pw.plug?.kind || '')})`) : L('gemessen von der USV', 'measured by the UPS')) : total != null ? L(`geschätzt: CPU + ${n0(pw.extra_w)} W Rest`, `estimated: CPU + ${n0(pw.extra_w)} W other`) : L('nur mit USV messbar oder Rest unter Einstellungen → Strompreis eintragen', 'measurable only with a UPS, or enter other consumption under Settings → Electricity price')}</div></div>`);
     if (total != null) {
       k.push(`<div class="kpi"><div class="lbl">${L('Kosten / Tag', 'Costs / day')}</div><div class="val">${n1((total * 24) / 1000 * price, 2)}<small> ${CUR()}</small></div><div class="sub">${n1((total * 24) / 1000, 2)} kWh · ${money(price, 3)}/kWh</div></div>`);
       k.push(`<div class="kpi"><div class="lbl">${L('Kosten / Jahr', 'Costs / year')}</div><div class="val">${n0((total * 24 * 365) / 1000 * price)}<small> ${CUR()}</small></div><div class="sub">${L('bei gleichbleibender Last', 'at constant load')}</div></div>`);
@@ -1753,7 +1832,7 @@ PAGES.stats = {
     const down = t.up != null ? (1 - t.up / 100) * t.hours * 60 : null;
     k.push(`<div class="kpi"><div class="lbl">Internet</div><div class="val">${t.up != null ? n1(t.up, t.up >= 99.95 ? 2 : 1) + '<small> % online</small>' : '–'}</div><div class="sub">${down != null ? (down >= 1 ? L(`≈ ${fmtDur(down * 60)} Ausfall`, `≈ ${fmtDur(down * 60)} down`) : L('keine Ausfälle', 'no outages')) : ''}${t.ms != null ? ` · ${L('Ø', 'avg.')} ${n0(t.ms)} ms` : ''}</div></div>`);
     setSlot('skpi', k.join(''));
-    const src = r.source === 'ups' ? (r.meter === 'plug' ? L('Strom gemessen von der Messsteckdose.', 'Power measured by the smart plug.') : L('Strom gemessen von der USV.', 'Power measured by the UPS.')) : r.source === 'pkg' ? (r.extra_w ? L(`Strom: Prozessor gemessen + ${n0(r.extra_w)} W restlicher Verbrauch.`, `Power: processor measured + ${n0(r.extra_w)} W other consumption.`) : L('Strom: nur der Prozessor – für realistische Kosten unter Einstellungen → Strom den restlichen Verbrauch eintragen.', 'Power: processor only — for realistic costs, enter the other consumption under Settings → Electricity price.')) : L('Für diesen Zeitraum gibt es keine Strom-Messung.', 'There is no power measurement for this period.');
+    const src = r.source === 'ups' ? (r.meter === 'plug' ? L('Strom gemessen von der Messsteckdose.', 'Power measured by the smart plug.') : L('Strom gemessen von der USV.', 'Power measured by the UPS.')) : r.source === 'pkg' ? (r.extra_w ? L(`Strom: Prozessor gemessen + ${n0(r.extra_w)} W restlicher Verbrauch.`, `Power: processor measured + ${n0(r.extra_w)} W other consumption.`) : L('Strom: nur der Prozessor – für realistische Kosten unter Einstellungen → Strompreis den restlichen Verbrauch eintragen.', 'Power: processor only — for realistic costs, enter the other consumption under Settings → Electricity price.')) : L('Für diesen Zeitraum gibt es keine Strom-Messung.', 'There is no power measurement for this period.');
     const cov = t.cov != null && t.span_h > 0 ? L(`Messwerte für ${n0(t.cov * 100)} % der Zeit.`, `Readings for ${n0(t.cov * 100)} % of the time.`) : L('Noch keine Messwerte in diesem Zeitraum.', 'No readings in this period yet.');
     const since = r.first_ts && r.first_ts > r.start ? L(` Aufzeichnung seit ${new Date(r.first_ts * 1000).toLocaleDateString(LOC)}.`, ` Recording since ${new Date(r.first_ts * 1000).toLocaleDateString(LOC)}.`) : '';
     setSlot('ssrc', `${cov}${since} ${src}`);
@@ -2146,6 +2225,8 @@ async function doAction(d) {
   if (kind === 'rp') {
     if (act === 'preview') { try { const r = await api('/api/report/preview'); setSlot('rp-prev', `<pre class="rprev">${esc(r.text)}</pre>`); } catch (e) { toast(e.message, true); } return; }
     if (act === 'send') { try { await api('/api/report/send', { method: 'POST' }); toast(L('Wochenbericht gesendet', 'Weekly report sent')); } catch (e) { toast(e.message, true); } return; }
+    if (act === 'mpreview') { try { const r = await api('/api/report/preview?kind=morning'); setSlot('rp-prev', `<pre class="rprev">${esc(r.title + '\n\n' + r.text)}</pre>`); } catch (e) { toast(e.message, true); } return; }
+    if (act === 'msend') { try { await api('/api/report/send?kind=morning', { method: 'POST' }); toast(L('Morgen-Bericht gesendet', 'Morning report sent')); } catch (e) { toast(e.message, true); } return; }
   }
   if (kind === 'st') {
     const r = PAGES.stats.d;
@@ -2234,7 +2315,7 @@ document.addEventListener('click', (e) => {
 });
 
 /* ------------------------------------------------------------------ Gerüst */
-const NAV = ['overview', 'cpu', 'services', 'processes', 'network', 'unifi', 'storage', 'power', 'fans', 'stats', 'security', 'history', 'settings'];
+const NAV = ['overview', 'cpu', 'memory', 'services', 'processes', 'network', 'unifi', 'storage', 'power', 'fans', 'stats', 'security', 'history', 'settings'];
 const PALETTES = [['mono', L('Schwarz-Weiß', 'Black & white'), ['#121212', '#ffffff', '#d2d2cd']], ['pastel', L('Pastell', 'Pastel'), ['#a9d2f1', '#a7e1ca', '#f6b4a3', '#f1e08f']],
   ['ocean', L('Ozean', 'Ocean'), ['#9fcbef', '#9fdce0', '#173f5f']], ['sage', L('Salbei', 'Sage'), ['#bfe0c4', '#ece2a8', '#2f6b4f']]];
 const dark = () => document.documentElement.dataset.theme === 'dark';
@@ -2328,7 +2409,7 @@ function onSnap(s) {
   S.snap = s;
   const last = S.buf[S.buf.length - 1];
   if (!last || s.ts - last.t >= 1) {
-    S.buf.push({ t: s.ts, cpu: s.cpu.total, iowait: s.cpu.iowait, temp: s.sensors.cpu_temp, pkg: s.power.cpu_package, ups: s.power.total_w, rx: s.net.rx_bps, tx: s.net.tx_bps });
+    S.buf.push({ t: s.ts, cpu: s.cpu.total, mem: s.mem.percent, swap: s.mem.swap_total ? s.mem.swap_percent : null, iowait: s.cpu.iowait, temp: s.sensors.cpu_temp, pkg: s.power.cpu_package, ups: s.power.total_w, rx: s.net.rx_bps, tx: s.net.tx_bps });
     while (S.buf.length && S.buf[0].t < s.ts - 660) S.buf.shift();
   }
   updateChrome(s);
@@ -2339,7 +2420,7 @@ function onSnap(s) {
 // Unterbrechung (Verbindung weg, Tab/App im Hintergrund) – der Server hat in der Zeit weiter gespeichert.
 async function seedBuf() {
   try {
-    const K = { cpu: 'cpu', iowait: 'iowait', temp: 'cpu_temp', pkg: 'pkg_w', ups: 'ups_w', rx: 'net_rx', tx: 'net_tx' };
+    const K = { cpu: 'cpu', mem: 'mem', swap: 'swap', iowait: 'iowait', temp: 'cpu_temp', pkg: 'pkg_w', ups: 'ups_w', rx: 'net_rx', tx: 'net_tx' };
     const d = await api(`/api/history?keys=${Object.values(K).join(',')}&range=660`);
     const rows = new Map();
     for (const [f, k] of Object.entries(K)) for (const [ts, v] of d.series[k] || []) { if (!rows.has(ts)) rows.set(ts, { t: ts }); rows.get(ts)[f] = v; }
