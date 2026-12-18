@@ -313,7 +313,7 @@ class Demo:
         total_kb = 18 * 10**9
         phase = int(time.time() // 300) % 3
         pos = int(total_kb * self.parity_pos)
-        return {
+        out = {
             "ups": {"source": "apcupsd", "model": "Back-UPS RS 900MI", "status": "ONLINE", "load_pct": round(_w(31, 4, 30, 1), 1),
                     "watts": round(_w(168, 25, 30, 4), 1), "nominal_watts": 540, "battery_pct": 100.0, "runtime_min": 14.5, "line_v": 231.0},
             "gpus": {"gpus": [{"vendor": "intel", "name": "INTEL GPU (card0)", "util": 0, "util_is_estimate": True, "mhz": 300, "max_mhz": 1550, "procs": []}]},
@@ -348,6 +348,12 @@ class Demo:
                 "top_remote": [{"ip": "192.168.1.23", "conns": 14}, {"ip": "192.168.1.31", "conns": 9}, {"ip": "84.112.7.19", "conns": 3}],
             },
         }
+        if out["unraid"].get("kind") != "linux":  # Hitzegrenzen wie Unraid ohne eigene Einstellungen: HDD 45/55, SSD 60/70
+            from .collectors import disk_temp_limits, temp_state
+            for d in out["unraid"]["devices"]:
+                hot, mx = disk_temp_limits({"id": d["id"], "rotational": "1" if d["rotational"] else "0"}, {}, {})
+                d.update(temp_hot=hot, temp_max=mx, temp_state=temp_state(d["temp"], hot, mx))
+        return out
 
     @staticmethod
     def linux_storage() -> dict:

@@ -465,6 +465,62 @@ class DiskIoCollector:
 
 
 # --------------------------------------------------------------------------- Unraid
+_CFG_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def cfg_cached(path: str) -> dict:
+    """INI-Datei lesen, aber nur neu parsen, wenn sie sich geändert hat (wird jede Sekunde gebraucht)."""
+    try:
+        mt = os.stat(path).st_mtime
+    except OSError:
+        return {}
+    hit = _CFG_CACHE.get(path)
+    if hit and hit[0] == mt:
+        return hit[1]
+    val = parse_ini(path)
+    _CFG_CACHE[path] = (mt, val)
+    return val
+
+
+def unraid_disk_cfg() -> tuple[dict, dict, dict]:
+    """(display, smart_all, smart_one) aus /boot/config – dieselben Quellen wie das Unraid-Dashboard:
+    plugins/dynamix/dynamix.cfg [display] hot/max/hotssd/maxssd, smart-all.cfg (global) und smart-one.cfg (pro Platten-ID)."""
+    base = S.boot_config
+    dyn = cfg_cached(os.path.join(base, "plugins", "dynamix", "dynamix.cfg"))
+    return (dyn.get("display") or {}), cfg_cached(os.path.join(base, "smart-all.cfg")), cfg_cached(os.path.join(base, "smart-one.cfg"))
+
+
+def _lim(v) -> float | None:
+    f = to_float(v)
+    return f if f is not None and f >= 0 else None
+
+
+def disk_temp_limits(d: dict, display: dict, one: dict) -> tuple[float, float]:
+    """Warn- und Alarmgrenze einer Platte wie Unraid: eigener Wert der Platte, sonst global (HDD oder SSD).
+    Unraids Standard: HDD 45/55 °C, SSD 60/70 °C."""
+    own = one.get(d.get("id") or "")
+    own = own if isinstance(own, dict) else {}
+    ssd = d.get("rotational", "1") == "0"
+    hot = _lim(own.get("hotTemp")) or _lim(d.get("hotTemp"))
+    mx = _lim(own.get("maxTemp")) or _lim(d.get("maxTemp"))
+    if hot is None:
+        hot = (_lim(display.get("hotssd")) if ssd else None) or _lim(display.get("hot")) or (60.0 if ssd else 45.0)
+    if mx is None:
+        mx = (_lim(display.get("maxssd")) if ssd else None) or _lim(display.get("max")) or (70.0 if ssd else 55.0)
+    return hot, mx
+
+
+def temp_state(temp: float | None, hot: float | None, mx: float | None, top: float = 120) -> str | None:
+    """Unraids exceed(): strikt grösser als die Grenze (45 °C ist noch ok, 46 °C nicht)."""
+    if temp is None or hot is None:
+        return None
+    if mx and mx < temp <= top:
+        return "crit"
+    if hot and hot < temp <= top:
+        return "warn"
+    return "ok"
+
+
 def collect_unraid() -> dict | None:
     var = parse_ini(f"{S.emhttp}/var.ini")
     if not var:
@@ -489,6 +545,7 @@ def collect_unraid() -> dict | None:
         "last_exit": var.get("sbSyncExit"),
     }
     devices = []
+    display, _, one = unraid_disk_cfg()
     for sec, d in disks.items():
         if not isinstance(d, dict):
             continue
@@ -497,7 +554,9 @@ def collect_unraid() -> dict | None:
             continue
         t = d.get("temp", "")
         temp = to_float(t)
+        hot, mx = disk_temp_limits(d, display, one)
         devices.append({
+            "temp_hot": hot, "temp_max": mx, "temp_state": temp_state(temp, hot, mx),
             "name": d.get("name", sec), "device": d.get("device"), "id": d.get("id"),
             "type": d.get("type"), "status": status, "color": d.get("color"),
             "temp": temp, "spun_down": d.get("spundown") == "1" or t == "*",

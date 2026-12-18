@@ -1315,7 +1315,7 @@ PAGES.storage = {
   mount: () => `<div data-slot="parity"></div>
     <div class="panel mb"><div class="panel-h">${L('Speicher-Prognose', 'Storage forecast')} ${info(L('Aus dem Verlauf der Belegung: Wie schnell wächst der Speicher, und wann ist er voll? Rechnet mit den letzten 60 Tagen.', 'Based on usage history: how fast is storage growing, and when will it be full? Uses the last 60 days.'))}</div><div data-slot="cap"></div></div>
     <div class="panel mb"><h2>${L('Platten', 'Disks')}</h2><div data-slot="disks"></div></div>
-    <div class="panel mb"><div class="panel-h">${L('Plattengesundheit (SMART)', 'Disk health (SMART)')} ${info(L('NAS Pulse liest die SMART-Werte (bei Unraid aus dessen eigener Prüfung, sonst mit smartctl), merkt sich den Stand und warnt, sobald sich ein Wert verschlechtert. Schlafende Platten werden dafür nicht geweckt.', 'NAS Pulse reads the SMART values (on Unraid from its own check, otherwise with smartctl), remembers them and warns as soon as a value gets worse. Spun-down disks are not woken up for this.'))}</div><div data-slot="smart"></div></div>
+    <div class="panel mb"><div class="panel-h">${L('Plattengesundheit (SMART)', 'Disk health (SMART)')} ${info(L('NAS Pulse liest die SMART-Werte (bei Unraid aus dessen eigener Prüfung, sonst mit smartctl), merkt sich den Stand und warnt, sobald sich ein Wert verschlechtert. Schlafende Platten werden dafür nicht geweckt.', 'NAS Pulse reads the SMART values (on Unraid from its own check, otherwise with smartctl), remembers them and warns as soon as a value gets worse. Spun-down disks are not woken up for this.') + ' ' + L('„SMART-Fehler“ heisst dasselbe wie im Unraid-Dashboard: Eines der überwachten Attribute (Standard 5, 187, 197, 198, 199) ist über 0. In Unraid quittierte Fehler meldet NAS Pulse erst wieder, wenn sie schlechter werden.', '“SMART error” means the same as on the Unraid dashboard: one of the monitored attributes (default 5, 187, 197, 198, 199) is above 0. Errors acknowledged in Unraid are only reported again once they get worse.'))}</div><div data-slot="smart"></div></div>
     <div class="grid g2 mb hlists"><div class="panel"><div class="panel-h">${L('Schlafen & Aufwachen (24 h)', 'Standby & wake-ups (24 h)')} ${info(L('Wie lange die Festplatten geschlafen haben und wer sie geweckt hat. Jedes Aufwachen kostet Strom und Zeit – oft sind es Medienscans, Downloads oder der Mover.', 'How long the disks were spun down and what woke them up. Every wake-up costs power and time – often it’s media scans, downloads or the mover.'))}</div><div data-slot="sleep"></div></div>
       <div class="panel"><div class="panel-h">Backups ${info(L('Jedes Backup meldet sich nach dem Lauf bei NAS Pulse. Bleibt die Meldung aus, gibt es eine Warnung.', 'Every backup checks in with NAS Pulse after it runs. If a check-in doesn’t arrive, you get a warning.'))}<span class="right"><button class="btn small" data-act="bk:help">${L('Einrichten', 'Set up')}</button></span></div><div data-slot="backups"></div><div data-slot="bkhelp"></div></div></div>
     <div class="panel"><h2>${L('Festplatten-Aktivität (live)', 'Disk activity (live)')}</h2><div data-slot="io"></div></div>`,
@@ -1329,18 +1329,30 @@ PAGES.storage = {
       setSlot('disks', '<div class="empty">–</div>');
     } else {
       const p = ur.parity;
+      const smr = Object.fromEntries((s.diskwatch?.smart || []).map((r) => [r.name, r]));
+      // Warnzeile wie im Unraid-Dashboard: „Array has 3 heat warnings. 1 SMART error.“
+      const hot = ur.devices.filter((d) => !d.spun_down && (d.temp_state === 'warn' || d.temp_state === 'crit'));
+      const serr = Object.values(smr).filter((r) => r.verdict?.state === 'error' || r.verdict?.state === 'failed');
+      const warnParts = [];
+      if (hot.length) warnParts.push(`${L(`${hot.length} ${hot.length === 1 ? 'Hitzewarnung' : 'Hitzewarnungen'}`, `${hot.length} heat ${hot.length === 1 ? 'warning' : 'warnings'}`)} <span class="muted">(${hot.map((d) => `${esc(d.name)} ${n0(d.temp)} °C`).join(', ')})</span>`);
+      if (serr.length) warnParts.push(`${L(`${serr.length} SMART-Fehler`, `${serr.length} SMART ${serr.length === 1 ? 'error' : 'errors'}`)} <span class="muted">(${serr.map((r) => `${esc(r.name)}: ${r.verdict.state === 'failed' ? 'FAILED' : esc(smartFlags(r.verdict.flags))}`).join('; ')})</span>`);
+      const crit = hot.some((d) => d.temp_state === 'crit') || serr.some((r) => r.verdict.state === 'failed');
+      const warnLine = warnParts.length ? `<div class="${crit ? 't-crit' : 't-warn'}" style="display:flex;gap:8px;align-items:flex-start;margin:0 0 10px"><span style="width:18px;flex:none">${ico('warn')}</span><span>${warnParts.join(' · ')}</span></div>` : '';
       setSlot('parity', `<div class="panel mb"><div class="panel-h">Array: ${esc(ur.array_state === 'STARTED' ? L('gestartet', 'started') : ur.array_state)} <span class="right muted small">Unraid ${esc(ur.version || '')}</span></div>
-        ${p.active ? `<b>${esc(p.label)}${p.paused ? L(' (pausiert)', ' (paused)') : ''}</b><div class="prog">${bar(p.pct, 'accent')}<span class="num">${n1(p.pct, 2)} %</span><b>${p.eta_s ? L('noch ca. ' + fmtDur(p.eta_s), 'about ' + fmtDur(p.eta_s) + ' left') : ''}</b></div>
+        ${warnLine}${p.active ? `<b>${esc(p.label)}${p.paused ? L(' (pausiert)', ' (paused)') : ''}</b><div class="prog">${bar(p.pct, 'accent')}<span class="num">${n1(p.pct, 2)} %</span><b>${p.eta_s ? L('noch ca. ' + fmtDur(p.eta_s), 'about ' + fmtDur(p.eta_s) + ' left') : ''}</b></div>
           <div class="muted small" style="margin-top:6px">${p.speed_bps ? L('Geschwindigkeit ', 'Speed ') + fmtRate(p.speed_bps) + ' · ' : ''}${L(`Fehler bisher: ${p.errors ?? 0} · Zugriffe aufs Array sind währenddessen langsamer.`, `Errors so far: ${p.errors ?? 0} · Array access is slower in the meantime.`)}</div>`
           : `<div class="kv"><div>${L('Letzte Paritätsprüfung', 'Last parity check')}</div><div>${p.last_check_ts ? fmtTime(p.last_check_ts) + ' (' + ago(p.last_check_ts) + ')' : L('unbekannt', 'unknown')} · ${p.last_errors ? `<span class="t-warn">${L(`${p.last_errors} Fehler`, `${p.last_errors} ${p.last_errors === 1 ? 'error' : 'errors'}`)}</span>` : L('0 Fehler', '0 errors')}</div>
           <div>${L('Deaktiviert / ungültig / fehlend', 'Disabled / invalid / missing')}</div><div>${ur.num_disabled} / ${ur.num_invalid} / ${ur.num_missing}</div></div>`}</div>`);
-      setSlot('disks', `<div class="tbl-wrap"><table><thead><tr><th>${L('Platte', 'Disk')}</th><th>${L('Modell / Seriennr.', 'Model / serial no.')}</th><th>${L('Typ', 'Type')}</th><th class="r">Temp</th><th>Status</th><th class="r">${L('Fehler', 'Errors')}</th><th>${L('Belegt', 'Used')}</th><th class="r">${L('Lesen / Schreiben', 'Read / write')}</th></tr></thead><tbody>
+      setSlot('disks', `<div class="tbl-wrap"><table><thead><tr><th>${L('Platte', 'Disk')}</th><th>${L('Modell / Seriennr.', 'Model / serial no.')}</th><th>${L('Typ', 'Type')}</th><th class="r">Temp</th><th>SMART</th><th>Status</th><th class="r">${L('Fehler', 'Errors')}</th><th>${L('Belegt', 'Used')}</th><th class="r">${L('Lesen / Schreiben', 'Read / write')}</th></tr></thead><tbody>
         ${ur.devices.map((d) => {
           const used = d.size ? ((d.size - d.free) / d.size) * 100 : null, x = iom[d.device] || {};
           const lim = d.rotational ? 50 : 65;
+          const tc = d.temp_state ? { ok: 't-ok', warn: 't-warn', crit: 't-crit' }[d.temp_state] || '' : tcls(d.temp, lim, lim + 6);
+          const ttip = d.temp_hot != null ? ` data-tip="${L(`Unraid: Warnung ab ${n0(d.temp_hot + 1)} °C, Alarm ab ${n0(d.temp_max + 1)} °C`, `Unraid: warning from ${n0(d.temp_hot + 1)} °C, alarm from ${n0(d.temp_max + 1)} °C`)}"` : '';
           return `<tr><td><span class="dot ${d.status === 'DISK_OK' ? 'ok' : 'crit'}"></span> <b>${esc(d.name)}</b> <span class="muted small">${esc(d.device || '')}</span></td>
             <td class="small mono">${esc(d.id || '–')}</td><td>${esc(d.type || '')}${d.fs ? ' <span class="muted small">' + esc(d.fs) + '</span>' : ''}</td>
-            <td class="r ${tcls(d.temp, lim, lim + 6)}">${d.spun_down ? `<span class="muted">${L('schläft', 'standby')}</span>` : d.temp != null ? n0(d.temp) + ' °C' : '–'}</td>
+            <td class="r ${tc}"${ttip}>${d.spun_down ? `<span class="muted">${L('schläft', 'standby')}</span>` : d.temp != null ? n0(d.temp) + ' °C' : '–'}</td>
+            <td>${smartCell(smr[d.name])}</td>
             <td class="small">${esc((d.status || '').replace('DISK_', ''))}</td><td class="r ${d.errors ? 't-crit' : ''}">${d.errors}</td>
             <td>${used != null ? `<div class="cell-bar">${bar(used, lvl(used, 80, 92))}<span class="small num">${fmtD(d.size - d.free)} / ${fmtD(d.size)}</span></div>` : '–'}</td>
             <td class="r small">${x.read_bps != null ? fmtRate(x.read_bps) + ' / ' + fmtRate(x.write_bps) : '–'}</td></tr>`;
@@ -1390,7 +1402,9 @@ PAGES.storage = {
       : sm.length ? `<div class="tbl-wrap"><table class="utbl"><thead><tr><th>${L('Platte', 'Disk')}</th><th>${L('Zustand', 'Condition')}</th><th class="r">${L('Betriebsstunden', 'Power-on hours')}</th><th class="r" data-tip="${L('wiederzugewiesene Sektoren', 'reallocated sectors')}">Realloc.</th><th class="r" data-tip="${L('schwebende Sektoren – wichtigster Frühwarnwert', 'pending sectors – the most important early warning sign')}">${L('Schwebend', 'Pending')}</th><th class="r" data-tip="${L('nicht lesbare / nicht korrigierbare Sektoren', 'unreadable / uncorrectable sectors')}">${L('Unlesbar', 'Unreadable')}</th><th class="r" data-tip="${L('Übertragungsfehler – meist Kabel oder Stecker', 'transfer errors – usually a cable or connector')}">CRC</th><th class="r" data-tip="${L('SSD: Abnutzung', 'SSD: wear')}">${L('Abnutzung', 'Wear')}</th><th>${L('seit Beobachtung', 'Since tracking began')}</th></tr></thead><tbody>
         ${sm.map((d) => { const a = d.attrs || {}, dl = Object.entries(d.delta || {});
           return `<tr><td><span class="dot ${d.level === 'ok' ? 'ok' : d.level}"></span> <b>${esc(d.name)}</b></td>
-          <td>${tag(d.level === 'ok' ? (a.health === 'FAILED' ? 'FAILED' : L('gut', 'good')) : d.level === 'warn' ? L('beobachten', 'watch') : L('ersetzen planen', 'plan replacement'), d.level === 'ok' ? 'ok' : d.level)}</td>
+          <td>${tag(d.level === 'ok' ? (a.health === 'FAILED' ? 'FAILED' : L('gut', 'good')) : d.level === 'warn' ? L('beobachten', 'watch') : L('ersetzen planen', 'plan replacement'), d.level === 'ok' ? 'ok' : d.level)}
+            ${d.verdict?.state === 'error' ? `<div class="small t-warn" style="margin-top:3px">${L('SMART-Fehler', 'SMART error')}: ${esc(smartFlags(d.verdict.flags))}</div>`
+              : d.verdict?.state === 'ack' ? `<div class="small muted" style="margin-top:3px">${L('in Unraid quittiert', 'acknowledged in Unraid')}: ${esc(smartFlags(d.verdict.flags))}</div>` : ''}</td>
           <td class="r small">${a.hours != null ? `${n0(a.hours)} h <span class="muted">(${n1(a.hours / 8766, 1)} ${L('J.', 'yrs')})</span>` : '–'}</td>
           <td class="r ${a.realloc ? 't-warn' : ''}">${d.nvme ? '–' : A(a, 'realloc')}</td><td class="r ${a.pending ? 't-crit' : ''}">${d.nvme ? '–' : A(a, 'pending')}</td>
           <td class="r ${a.offline_unc || a.uncorrect || a.media_err ? 't-crit' : ''}">${d.nvme ? A(a, 'media_err') : n0((a.offline_unc || 0) + (a.uncorrect || 0))}</td>
@@ -1418,6 +1432,19 @@ PAGES.storage = {
   },
 };
 
+// Unraids überwachte SMART-Attribute (Settings → Disk Settings → SMART notification)
+const SMART_ID = { 5: L('wiederzugewiesene Sektoren', 'reallocated sectors'), 187: L('nicht korrigierbare Fehler', 'uncorrectable errors'), 188: L('Zeitüberschreitungen', 'timeouts'),
+  197: L('schwebende Sektoren', 'pending sectors'), 198: L('unlesbare Sektoren', 'unreadable sectors'), 199: L('Übertragungsfehler (Kabel)', 'transfer errors (cable)') };
+const smartFlags = (fl) => (fl || []).map((f) => (f.failing ? `${f.id} ${f.name}: FAILING_NOW` : `${n0(f.raw)} ${SMART_ID[f.id] || String(f.name).replace(/_/g, ' ')}`)).join(', ');
+// Spalte SMART in der Plattentabelle – dasselbe Urteil wie im Unraid-Dashboard
+const smartCell = (r) => {
+  const v = r?.verdict;
+  if (!v) return `<span class="muted">–</span>`;
+  if (v.state === 'failed') return tag('FAILED', 'crit');
+  if (v.state === 'error') return `<span data-tip="${esc(smartFlags(v.flags))}">${tag(L('Fehler', 'error'), 'warn')}</span>`;
+  if (v.state === 'ack') return `<span data-tip="${esc(L('In Unraid quittiert: ', 'Acknowledged in Unraid: ') + smartFlags(v.flags))}">${tag(L('quittiert', 'acknowledged'), 'info')}</span>`;
+  return tag(L('gut', 'healthy'), 'ok');
+};
 const SMART_L = { realloc: 'Realloc.', pending: L('schwebend', 'pending'), offline_unc: L('unlesbar', 'unreadable'), uncorrect: L('unkorrigierbar', 'uncorrectable'), media_err: L('Medienfehler', 'media errors'), crc: 'CRC' };
 const fmtDays = (d) => (d == null ? '–' : d < 60 ? L(`${n0(d)} Tage`, `${n0(d)} ${Math.round(d) === 1 ? 'day' : 'days'}`) : d < 730 ? L(`${n0(d / 30.4)} Monate`, `${n0(d / 30.4)} months`) : L(`${n1(d / 365, 1)} Jahre`, `${n1(d / 365, 1)} years`));
 const BACKUP = {

@@ -15,8 +15,10 @@ import re
 import time
 from collections import deque
 
+from .collectors import cfg_cached, unraid_disk_cfg
 from .config import S
 from .i18n import L, Txt
+from .util import to_float
 
 log = logging.getLogger("naspulse")
 
@@ -36,9 +38,67 @@ _ATA_X_RX = re.compile(r"^\s*(\d{1,3})\s+\S+\s+[POSRCK-]{6}\s+\d+\s+\d+\s+[\d-]+
 _KV_RX = re.compile(r"^\s*([A-Za-z][A-Za-z /]+?)\s*:\s+(0x[0-9a-fA-F]+|[\d.,]+)")
 
 
+# Ganze Attributzeile wie Unraids awk 'NR>7{print $1,$2,$4,$6,$9,$10}': ID, Name, Wert, Schwelle, WHEN_FAILED, Rohwert
+_TBL_RX = re.compile(r"^\s*(\d{1,3})\s+(\S+)\s+0x[0-9a-fA-F]{4}\s+(\d+)\s+\d+\s+([\d-]+)\s+\S+\s+\S+\s+(\S+)\s+(\d+)")
+_TBL_X_RX = re.compile(r"^\s*(\d{1,3})\s+(\S+)\s+[POSRCK-]{6}\s+(\d+)\s+\d+\s+([\d-]+)\s+(\S+)\s+(\d+)")
+# Unraids Vorauswahl (Settings → Disk Settings → SMART notification): 5, 187, 197, 198, 199 – 188 ist abgewählt
+UNRAID_EVENTS = (5, 187, 197, 198, 199)
+ID_KEY = {5: "realloc", 187: "uncorrect", 188: "timeout", 197: "pending", 198: "offline_unc", 199: "crc"}
+
+
+def parse_table(text: str) -> list[dict]:
+    rows = []
+    for line in text.splitlines():
+        m = _TBL_RX.match(line) or _TBL_X_RX.match(line)
+        if m:
+            when = m.group(5)
+            rows.append({"id": int(m.group(1)), "name": m.group(2), "value": int(m.group(3)),
+                         "thresh": int(m.group(4)) if m.group(4).isdigit() else 0,
+                         "failing": "NOW" in when.upper(), "raw": int(m.group(6))})
+    return rows
+
+
+def smart_verdict(attrs: dict, table: list[dict] | None, events=UNRAID_EVENTS, select: int = 0, level: float = 1.0,
+                  acked: bool = False) -> dict:
+    """Dasselbe Urteil wie die Spalte SMART im Unraid-Dashboard:
+    failed  – Selbsttest FAILED/NOK
+    error   – ein überwachtes Attribut hat einen Rohwert > 0 (bzw. Wert unter der Schwelle) oder FAILING_NOW
+    ack     – wie error, aber in Unraid quittiert (Klick auf den Daumen)
+    ok      – sonst"""
+    if table is None:  # Demo/ältere Leser: aus den bekannten Zählern nachbauen
+        table = [{"id": i, "name": k, "value": 100, "thresh": 0, "failing": False, "raw": attrs[k]}
+                 for i, k in ID_KEY.items() if attrs.get(k) is not None]
+    flags = []
+    for r in table:
+        if not r["failing"] and r["id"] not in events:
+            continue
+        hit = r["thresh"] > 0 and r["value"] <= r["thresh"] * level if select else r["raw"] > 0
+        if r["failing"] or hit:
+            flags.append({"id": r["id"], "name": r["name"], "raw": r["raw"], "value": r["value"], "failing": r["failing"]})
+    if (attrs.get("health") or "") in ("FAILED", "NOK"):
+        state = "failed"
+    elif flags:
+        state = "ack" if acked else "error"
+    else:
+        state = "ok"
+    return {"state": state, "flags": flags, "acked": acked and bool(flags)}
+
+
+def flag_text(f: dict) -> str:
+    """'3 Übertragungsfehler (Kabel)' – für Meldungen und Hinweise."""
+    k = ID_KEY.get(f["id"])
+    if f.get("failing"):
+        return L(f"Attribut {f['id']} ({f['name']}) meldet FAILING_NOW", f"attribute {f['id']} ({f['name']}) reports FAILING_NOW")
+    lab = f"{LABEL[k]}" if k in LABEL else f["name"].replace("_", " ")
+    return f"{f['raw']} {lab}"
+
+
 def parse_smart(text: str) -> dict:
     """smartctl -A/-x (ATA oder NVMe) → {'realloc': 0, 'hours': 12345, 'health': 'PASSED', …}"""
     out: dict = {}
+    tbl = parse_table(text)
+    if tbl:
+        out["_table"] = tbl
     for line in text.splitlines():
         m = _ATA_RX.match(line) or _ATA_X_RX.match(line)
         if m:
@@ -125,10 +185,15 @@ class DiskWatch:
             self.state["smart"] = []
             return
         now, rows, changed = time.time(), [], False
+        _, s_all, s_one = unraid_disk_cfg()  # fehlen die Dateien (andere Linux-Server), gilt Unraids Vorauswahl
+        acks = cfg_cached(os.path.join(S.emhttp, "monitor.ini")).get("smart") or {}
         for d in devices:
             a = data.get(d["name"])
             if not a:
                 continue
+            a = dict(a)
+            table = a.pop("_table", None)
+            emitted: set[str] = set()
             key = d.get("id") or d["name"]
             rec = self.smart_db.get(key)
             if not rec:
@@ -136,11 +201,13 @@ class DiskWatch:
                 changed = True
                 for k in BAD:  # schon beim ersten Blick auffällig
                     if a.get(k):
+                        emitted.add(k)
                         self._emit("warn", f"{d['name']}: {a[k]} {LABEL[k]} (SMART)")  # LABEL[k] wird im f-String übersetzt
             else:
                 last = rec["last"]
                 for k in BAD + ("crc",):
                     if a.get(k) is not None and a[k] > (last.get(k) or 0):
+                        emitted.add(k)
                         diff = a[k] - (last.get(k) or 0)
                         if k == "crc":
                             self._emit("warn", L(f"{d['name']}: {diff} neue Übertragungsfehler – SATA-Kabel oder Stecker prüfen",
@@ -163,12 +230,47 @@ class DiskWatch:
             level = ("crit" if a.get("health") == "FAILED" or a.get("pending") or a.get("offline_unc") or (a.get("wear") or 0) >= 95
                      or any(delta.get(k, 0) > 0 for k in BAD) else "warn" if bad or (a.get("wear") or 0) >= 80 or a.get("crit_warn")
                      or ("spare" in a and a["spare"] < 20) else "ok")
+            # Urteil wie im Unraid-Dashboard (gleiche Attribute, gleiche Quittierung)
+            own = s_one.get(d.get("id") or "")
+            own = own if isinstance(own, dict) else {}
+            gv = lambda k, dflt: next((v for v in (own.get(k), s_all.get(k)) if v not in (None, "", "-1")), dflt)  # noqa: E731
+            events = tuple(int(x) for x in str(gv("smEvents", "")).split("|") if x.strip().isdigit()) or UNRAID_EVENTS
+            named = d["name"].replace("~", "")
+            verdict = smart_verdict(a, table, events, int(to_float(gv("smSelect", 0), 0) or 0),
+                                    to_float(gv("smLevel", 1), 1) or 1.0, bool(acks.get(f"{named}.ack")))
+            if verdict["state"] == "error" and level == "ok":
+                level = "warn"
+            changed |= self._notify_flags(d["name"], rec, verdict, emitted)
             rows.append({"name": d["name"], "id": d.get("id"), "type": d.get("type"), "rotational": d.get("rotational"),
                          "nvme": "wear" in a or "media_err" in a, "attrs": a, "delta": delta, "bad": bad, "level": level,
-                         "since": rec["first_ts"], "spun_down": d.get("spun_down")})
+                         "verdict": verdict, "since": rec["first_ts"], "spun_down": d.get("spun_down")})
         self.state["smart"] = rows
         if changed:
             self._save(self.f_smart, self.smart_db)
+
+    def _notify_flags(self, name: str, rec: dict, verdict: dict, emitted: set[str]) -> bool:
+        """Jedes von Unraid überwachte Attribut einmal melden, erneut nur wenn der Rohwert steigt.
+        In Unraid quittiert: nicht melden (Unraid hebt die Quittung selbst auf, sobald es schlechter wird)."""
+        known = rec.setdefault("uflag", {})
+        cur = {str(f["id"]): f for f in verdict["flags"]}
+        changed = False
+        for fid, f in cur.items():
+            prev = known.get(fid)
+            if prev is not None and f["raw"] <= prev:
+                continue
+            k = ID_KEY.get(f["id"])
+            if not verdict["acked"] and k not in emitted:  # Verschlechterung schon oben gemeldet → nicht doppelt
+                crit = f["failing"] or k in ("pending", "offline_unc", "uncorrect")
+                self._emit("crit" if crit else "warn", L(f"{name}: SMART-Fehler – {flag_text(f)}", f"{name}: SMART error – {flag_text(f)}"))
+            known[fid] = f["raw"]
+            changed = True
+        gone = [x for x in known if x not in cur]
+        for fid in gone:
+            del known[fid]
+            changed = True
+        if gone and not cur:
+            self._emit("ok", L(f"{name}: SMART wieder ohne Fehler", f"{name}: SMART back to normal"))
+        return changed
 
     # ------------------------------------------------------------ Schlafen / Aufwachen
     def _sleep(self, devices: list[dict], snap: dict) -> None:

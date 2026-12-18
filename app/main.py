@@ -45,7 +45,7 @@ from .rules import RuleEngine, metric_list, metrics as rule_metrics, validate as
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -241,13 +241,16 @@ class Engine:
             await asyncio.sleep(5)
 
     async def run_security(self) -> dict:
+        smart = self.diskwatch.state.get("smart")
         if self.demo:
             self.security = self.demo.security()
+            self.security["findings"] = security.check_smart(smart) + self.security["findings"]
         else:
             prev = {f["id"] for f in self.security.get("findings", []) if f["severity"] == "crit"}
-            self.security = await asyncio.to_thread(security.run_all, self.snap, self.containers, self.all_procs)
+            self.security = await asyncio.to_thread(security.run_all, self.snap, self.containers, self.all_procs, smart)
             for f in self.security["findings"]:
-                if f["severity"] == "crit" and f["id"] not in prev:
+                # Hitze und SMART melden schon die Alarme bzw. die Plattenüberwachung – nicht doppelt
+                if f["severity"] == "crit" and f["id"] not in prev and not f["id"].startswith(("disk-hot-", "smart-")):
                     self.event("crit", "security", f["title"])
         return self.security
 

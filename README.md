@@ -18,7 +18,7 @@ A monitoring container for Unraid and other Linux servers with Docker (Debian, U
 - **Network** – every interface with its utilization, who is connected (SMB/NFS/SSH), open ports, traffic per container
 - **Multiple servers** – add more servers (e.g. offsite via Tailscale) and switch between them by clicking the name in the top left; warning when one stops responding
 - **Fans & rules** – fan speeds with history; control fans by disk temperature (curve or fixed value), measure your fans; your own if-then-else rules that can also send messages or pause containers. With an emergency brake and hand-back to the BIOS
-- **Disk health** – SMART values (reallocated, pending and uncorrectable sectors, CRC, SSD wear) with a warning as soon as a disk gets worse; reads Unraid's own check, or smartctl on other servers (with `--smart`), never wakes a disk
+- **Disk health** – SMART values (reallocated, pending and uncorrectable sectors, CRC, SSD wear) with a warning as soon as a disk gets worse; reads Unraid's own check, or smartctl on other servers (with `--smart`), never wakes a disk. On Unraid, heat warnings and "SMART error" follow the Unraid dashboard exactly: same temperature limits (also per disk), same monitored attributes, errors acknowledged in Unraid stay quiet until they get worse
 - **Storage forecast** – growth per month and “full in about …” for the array and pools or for each file system, based on the usage history
 - **Sleep & wake-ups** (Unraid) – how long the disks slept, how often they woke up and who probably woke them
 - **Backup watch** – backups check in via a secret address; warning when one is missing or fails

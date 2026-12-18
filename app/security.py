@@ -234,8 +234,34 @@ def check_containers(containers: list[dict], procs: list[dict]) -> list[dict]:
     return out
 
 
-def check_health(snap: dict) -> list[dict]:
+def check_smart(smart: list[dict] | None) -> list[dict]:
+    """SMART-Urteil wie in der Unraid-Spalte SMART (siehe disks.smart_verdict)."""
+    from .disks import ID_KEY, flag_text
     out = []
+    for r in smart or []:
+        v = r.get("verdict") or {}
+        if v.get("state") == "failed":
+            out.append(_f("crit", "health", L(f"{r['name']}: SMART-Selbsttest FAILED", f"{r['name']}: SMART self-test FAILED"), r.get("id") or "",
+                          L("Die Platte erwartet selbst ihren Ausfall: Backup prüfen und Platte ersetzen.",
+                            "The disk itself expects to fail: check your backup and replace the disk."), f"smart-fail-{r['name']}"))
+        elif v.get("state") == "error":
+            flags = v.get("flags") or []
+            only_crc = all(ID_KEY.get(f["id"]) == "crc" for f in flags)
+            out.append(_f("warn", "health", L(f"SMART-Fehler auf {r['name']}", f"SMART error on {r['name']}"),
+                          ", ".join(flag_text(f) for f in flags) + (f" · {r['id']}" if r.get("id") else ""),
+                          L("Übertragungsfehler kommen fast immer vom SATA-Kabel oder Stecker: Kabel tauschen bzw. fest einstecken. "
+                            "Steigt der Wert danach nicht mehr, ist die Platte in Ordnung. In Unraid lässt sich der Fehler quittieren (Klick auf den Daumen).",
+                            "Transfer errors almost always come from the SATA cable or connector: replace or reseat the cable. "
+                            "If the value stops rising, the disk is fine. In Unraid you can acknowledge the error (click the thumb).") if only_crc else
+                          L("Backup prüfen und beobachten, ob der Wert steigt – dann Ersatz bestellen. In Unraid lässt sich der Fehler quittieren (Klick auf den Daumen); "
+                            "NAS Pulse meldet sich wieder, sobald es schlechter wird.",
+                            "Check your backup and watch whether the value rises – if it does, order a replacement. In Unraid you can acknowledge the error (click the thumb); "
+                            "NAS Pulse alerts again as soon as it gets worse."), f"smart-err-{r['name']}"))
+    return out
+
+
+def check_health(snap: dict, smart: list[dict] | None = None) -> list[dict]:
+    out = check_smart(smart)
     ur = (snap.get("disks") or {}).get("unraid")
     if ur:
         p = ur["parity"]
@@ -254,9 +280,18 @@ def check_health(snap: dict) -> list[dict]:
             if d["status"] and d["status"] not in ("DISK_OK", "DISK_NP", "DISK_NP_DSBL", "DISK_OK_NP"):
                 out.append(_f("crit", "health", L(f"Platte {d['name']}: Status {d['status']}", f"Disk {d['name']}: status {d['status']}"), d["id"] or "",
                               L("Main-Seite in Unraid prüfen.", "Check the Main page in Unraid."), f"disk-st-{d['name']}"))
-            lim = S.t_disk_temp if d["rotational"] else S.t_nvme_temp
-            if d["temp"] and d["temp"] >= lim:
-                out.append(_f("warn", "health", L(f"{d['name']} ist heiß: {d['temp']:.0f} °C", f"{d['name']} is hot: {d['temp']:.0f} °C"),
+            if d.get("temp_state") in ("warn", "crit") and not d.get("spun_down"):  # Unraids eigene Grenzen
+                crit = d["temp_state"] == "crit"
+                out.append(_f("crit" if crit else "warn", "health",
+                              L(f"{d['name']} {'überhitzt' if crit else 'ist heiss'}: {d['temp']:.0f} °C",
+                                f"{d['name']} {'overheated' if crit else 'is hot'}: {d['temp']:.0f} °C"),
+                              L(f"Unraid warnt ab {d['temp_hot'] + 1:.0f} °C, Alarm ab {d['temp_max'] + 1:.0f} °C (Settings → Disk Settings, auch pro Platte).",
+                                f"Unraid warns from {d['temp_hot'] + 1:.0f} °C, alarm from {d['temp_max'] + 1:.0f} °C (Settings → Disk Settings, also per disk)."),
+                              L("Gehäuselüftung prüfen; Platten über 50 °C altern deutlich schneller. Lüfter nach Plattentemperatur steuern: Seite Lüfter & Regeln.",
+                                "Check the case airflow; disks above 50 °C age much faster. Control fans by disk temperature: Fans & rules page."),
+                              f"disk-hot-{d['name']}"))
+            elif d.get("temp_hot") is None and d["temp"] and d["temp"] >= (lim := S.t_disk_temp if d["rotational"] else S.t_nvme_temp):
+                out.append(_f("warn", "health", L(f"{d['name']} ist heiss: {d['temp']:.0f} °C", f"{d['name']} is hot: {d['temp']:.0f} °C"),
                               L(f"Grenzwert {lim:.0f} °C", f"Limit {lim:.0f} °C"),
                               L("Gehäuselüftung prüfen; Platten über 50 °C altern deutlich schneller.",
                                 "Check the case airflow; disks above 50 °C age much faster."), f"disk-hot-{d['name']}"))
@@ -307,7 +342,7 @@ def check_health(snap: dict) -> list[dict]:
     return out
 
 
-def run_all(snap: dict, containers: list[dict], procs: list[dict]) -> dict:
+def run_all(snap: dict, containers: list[dict], procs: list[dict], smart: list[dict] | None = None) -> dict:
     findings: list[dict] = []
     conns = (snap.get("net") or {}).get("connections") or {}
     findings += check_ports(conns.get("listen", []), containers)
@@ -315,7 +350,7 @@ def run_all(snap: dict, containers: list[dict], procs: list[dict]) -> dict:
     lf, logins = check_logins()
     findings += lf
     findings += check_containers(containers, procs)
-    findings += check_health(snap)
+    findings += check_health(snap, smart)
     for ip in conns.get("ssh_sessions", []):
         findings.append(_f("warn" if not is_private_ip(ip) else "info", "security", L(f"Aktive SSH-Sitzung von {ip}", f"Active SSH session from {ip}"), "",
                            L("Wenn du das nicht bist: Verbindung prüfen.", "If that's not you: check the connection."), f"ssh-{ip}"))

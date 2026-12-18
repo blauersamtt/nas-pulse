@@ -411,9 +411,20 @@ class Alerts:
         inet = snap.get("internet") or {}
         conds.append(("internet", inet.get("online") is False, 60, "crit", L("Internet nicht erreichbar", "Internet unreachable")))
         for d in ((snap.get("disks") or {}).get("unraid") or {}).get("devices", []):
+            cid, t = f"disk_temp_{d['name']}", d.get("temp")
+            if d.get("temp_hot") is not None:  # Unraid: dieselben Grenzen wie im Dashboard (Disk Settings, auch pro Platte)
+                hot, mx = d["temp_hot"], d["temp_max"]
+                # 2 °C Hysterese, damit 45/46 °C nicht ständig an- und ausgeht
+                on = bool(t and not d.get("spun_down") and t > (hot - 2 if cid in self.active else hot))
+                crit = bool(t and mx and t > mx)
+                text = (L(f"{d['name']} überhitzt: {t:.0f} °C (Grenze {mx:.0f} °C)", f"{d['name']} overheated: {t:.0f} °C (limit {mx:.0f} °C)") if crit
+                        else L(f"{d['name']} ist heiss: {t:.0f} °C (Warnung ab {hot + 1:.0f} °C)", f"{d['name']} is hot: {t:.0f} °C (warning from {hot + 1:.0f} °C)")
+                        if t else "")
+                conds.append((cid, on, 120, "crit" if crit else "warn", text))
+                continue
             lim = S.t_disk_temp if d["rotational"] else S.t_nvme_temp
-            conds.append((f"disk_temp_{d['name']}", bool(d["temp"] and d["temp"] >= lim), 60, "warn",
-                          L(f"{d['name']} hat {d['temp']:.0f} °C", f"{d['name']} is at {d['temp']:.0f} °C") if d["temp"] else ""))
+            conds.append((cid, bool(t and t >= lim), 60, "warn",
+                          L(f"{d['name']} hat {t:.0f} °C", f"{d['name']} is at {t:.0f} °C") if t else ""))
         for nic in (snap.get("net") or {}).get("ifaces", []):
             if not nic["virtual"] and nic.get("util_pct") is not None:
                 conds.append((f"nic_{nic['name']}", nic["util_pct"] >= 90, 60, "info",
@@ -432,7 +443,13 @@ class Alerts:
                     self.store.add_event(level, "alert", text)
                     asyncio.get_running_loop().create_task(notify(f"NAS Pulse: {text}", text, level))
                 elif cid in self.active:
-                    self.active[cid]["title"] = text
+                    a = self.active[cid]
+                    a["title"] = text
+                    if level == "crit" and a["level"] != "crit":  # aus Warnung wird Alarm: nochmals melden
+                        a["level"] = level
+                        fired.append(a)
+                        self.store.add_event(level, "alert", text)
+                        asyncio.get_running_loop().create_task(notify(f"NAS Pulse: {text}", text, level))
             else:
                 self.pending.pop(cid, None)
                 a = self.active.pop(cid, None)

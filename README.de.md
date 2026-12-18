@@ -18,7 +18,7 @@ Monitoring-Container für Unraid und andere Linux-Server mit Docker (Debian, Ubu
 - **Netzwerk** – jede Schnittstelle mit Auslastung, wer verbunden ist (SMB/NFS/SSH), offene Ports, Traffic je Container
 - **Mehrere Server** – weitere Server (z. B. offsite über Tailscale) einbinden und oben links beim Namen umschalten; Warnung, wenn einer nicht mehr antwortet
 - **Lüfter & Regeln** – Drehzahlen mit Verlauf; Lüfter nach Plattentemperatur steuern (Kurve oder fester Wert), Lüfter ausmessen; eigene Wenn-dann-sonst-Regeln, die auch Nachrichten senden oder Container pausieren. Mit Notbremse und Rückgabe ans BIOS
-- **Plattengesundheit** – SMART-Werte (wiederzugewiesene, schwebende, unlesbare Sektoren, CRC, SSD-Abnutzung) mit Warnung, sobald eine Platte schlechter wird; liest Unraids eigene Prüfung bzw. auf anderen Servern smartctl (mit `--smart`), weckt keine Platte
+- **Plattengesundheit** – SMART-Werte (wiederzugewiesene, schwebende, unlesbare Sektoren, CRC, SSD-Abnutzung) mit Warnung, sobald eine Platte schlechter wird; liest Unraids eigene Prüfung bzw. auf anderen Servern smartctl (mit `--smart`), weckt keine Platte. Auf Unraid folgen Hitzewarnungen und „SMART-Fehler“ genau dem Unraid-Dashboard: dieselben Temperaturgrenzen (auch pro Platte), dieselben überwachten Attribute, in Unraid quittierte Fehler bleiben still, bis sie schlechter werden
 - **Speicher-Prognose** – Zuwachs pro Monat und „voll in ca. …“ für Array und Pools bzw. jedes Dateisystem, aus dem Belegungsverlauf
 - **Schlafen & Aufwachen** (Unraid) – wie lange die Platten geschlafen haben, wie oft sie aufgewacht sind und wer sie vermutlich geweckt hat
 - **Backup-Wächter** – Backups melden sich per geheimer Adresse; Warnung, wenn eines ausbleibt oder fehlschlägt
