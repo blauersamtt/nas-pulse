@@ -5,6 +5,7 @@
 
 Sicherheitsnetz:
 - Nichts wird gesteuert, bevor die Steuerung eingeschaltet und der Lüfter einzeln übernommen ist.
+  Ausnahme: „Von Hand“ stellt auf Knopfdruck alle Lüfter auf einen festen Wert, bis man es beendet.
 - Vor der Übernahme merkt sich NAS Pulse den Originalzustand (pwmN_enable / pwmN) und gibt ihn
   beim Ausschalten, beim Beenden des Containers und nach einem Absturz beim nächsten Start zurück.
 - Notbremse: Erreicht eine Platte, SSD oder CPU die Alarmgrenze, laufen alle gesteuerten Lüfter mit 100 %.
@@ -23,6 +24,7 @@ import logging
 import os
 import random
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -97,10 +99,17 @@ class FanControl:
         self.info: dict[str, tuple[float, str | Txt]] = {}  # id -> (Ziel, Grund)
         self.calibrating: str | None = None
         self.emergency: str | None = None
+        # Von Hand: {"pct", "minutes"}. Ohne Zeitlimit steht es auch in fans.json und gilt nach einem Neustart weiter.
+        man = self.cfg.get("manual")
+        self._man: dict | None = {"pct": float(man["pct"]), "minutes": None} if isinstance(man, dict) and man.get("pct") else None
+        self._man_end: float | None = None     # time.monotonic(), damit eine Zeitumstellung nichts verlängert
+        self._man_skip: set[str] = set()       # von Hand abgegeben, weil ein anderes Programm sie steuert
+        self._lock = threading.RLock()         # Takt und API laufen in verschiedenen Threads
+        self._closed = False
         self.sim = {f"nct6798/pwm{i}": {"pct": 45.0, "enable": 5, "max": mx} for _, i, mx in DEMO_CH}
         self._scan_ts = 0.0
         self.scan()
-        if not self.cfg["enabled"] and self.cfg.get("orig"):  # nach Absturz: dem BIOS zurückgeben
+        if not self.cfg["enabled"] and not self._man and self.cfg.get("orig"):  # nach Absturz: dem BIOS zurückgeben
             self.release_all()
         self._state: dict = {}
         self._build_state()
@@ -185,7 +194,7 @@ class FanControl:
     def _set(self, ch: dict, pct: float) -> None:
         raw = max(0, min(255, round(pct * 2.55)))
         if self.demo:
-            self.sim[ch["id"]].update(pct=pct, enable=1)
+            self.sim[ch["id"]].update(pct=pct, enable=0 if raw == 255 else 1)  # wie der echte nct6775
         else:
             if ch["enable_path"] and read_int(ch["enable_path"]) != 1:
                 _write(ch["enable_path"], 1)
@@ -290,6 +299,8 @@ class FanControl:
         ch = self.ch(fid)
         if not ch or not ch["writable"] or not ch["enable_path"]:
             return L("Lüfter nicht steuerbar", "Fan can't be controlled")
+        if self._man:
+            return L("Die Leistung ist von Hand eingestellt – zuerst beenden", "Fan power is set manually – stop that first")
         if fid in self.cfg["orig"] and self.cfg["enabled"]:
             return L("NAS Pulse steuert diesen Lüfter – erst dort abwählen", "NAS Pulse controls this fan – turn that off first")
         self.cfg["orig"].pop(fid, None)
@@ -308,6 +319,12 @@ class FanControl:
     def release_all(self) -> None:
         for fid in list(self.cfg.get("orig") or {}):
             self.release(fid)
+
+    def shutdown(self) -> None:
+        """Beim Beenden: alles dem BIOS zurückgeben; ein noch laufender Takt darf danach nichts mehr übernehmen."""
+        with self._lock:
+            self._closed = True
+            self.release_all()
 
     # ------------------------------------------------------------------ Takt
     def _emergency(self, m: dict) -> Txt | None:
@@ -328,49 +345,97 @@ class FanControl:
                        f"CPU {m['cpu_temp']:.0f} °C (alert limit {S.t_cpu_temp:.0f} °C)")
         return None
 
+    # ------------------------------------------------------------------ Von Hand
+    def manual_start(self, pct: float, minutes: int | None = None, who: str = "") -> None:
+        """Alle beschreibbaren Lüfter fest auf pct – auch nicht ausgewählte und auch bei ausgeschalteter Steuerung.
+        Regeln und Grundwert ruhen so lange; Notbremse und Minimum gelten weiter. minutes=None: bis man es beendet."""
+        with self._lock:
+            self._man = {"pct": float(pct), "minutes": minutes}
+            self._man_end = time.monotonic() + minutes * 60 if minutes else None
+            self._man_skip.clear()
+            self.cfg.pop("manual", None)
+            if not minutes:
+                self.cfg["manual"] = {"pct": float(pct)}
+            for c in self.channels:
+                if self._err(c["id"]).startswith("ein anderes Programm"):
+                    self.forget(c["id"])
+            self.save()
+        dur = "" if not minutes else f" ({minutes // 60} h)" if minutes % 60 == 0 else f" ({minutes} min)"
+        self._event("info", L(f"Lüfter von Hand auf {pct:.0f} % gestellt{dur}{who}", f"Fans manually set to {pct:.0f} %{dur}{who}"))
+
+    def manual_stop(self) -> None:
+        with self._lock:
+            if not self._man:
+                return
+            self._man = self._man_end = None
+            self._man_skip.clear()
+            self.cfg.pop("manual", None)
+            self.save()
+        self._event("info", L("Handsteuerung beendet – die Lüfter laufen wieder wie vorher",
+                              "Manual control ended – the fans run as before again"))
+
+    def forget(self, fid: str) -> None:
+        """Neuer Versuch mit einem Lüfter: alte Fehler und Treffer eines fremden Programms vergessen."""
+        self.errors.pop(fid, None)
+        self.foreign.pop(fid, None)
+
     def tick(self, m: dict, demands: dict[str, list[tuple[float, str]]]) -> None:
+        with self._lock:
+            if not self._closed:
+                self._tick(m, demands)
+
+    def _tick(self, m: dict, demands: dict[str, list[tuple[float, str]]]) -> None:
         if time.time() - self._scan_ts > 120:
             self.scan()
-        if not self.cfg["enabled"]:
-            if self.cfg.get("orig"):
-                self.release_all()
+        if self._man_end is not None and time.monotonic() >= self._man_end:
+            self.manual_stop()
+        man = self._man
+        managed = set(self.managed_ids()) if self.cfg["enabled"] else set()
+        active = managed | ({c["id"] for c in self.channels if c["writable"]} - self._man_skip if man else set())
+        em = self._emergency(m) if self.cfg["enabled"] or man else None
+        if not self.cfg["enabled"] and not man:
             self.emergency = None
-            self._build_state()
-            return
-        em = self._emergency(m)
-        if em and not self.emergency:
+        elif em and not self.emergency:
             self._event("crit", L(f"Notbremse: {em} – alle gesteuerten Lüfter auf 100 %",
                                   f"Emergency brake: {em} – all controlled fans at 100 %"))
         elif self.emergency and not em:
-            self._event("info", L("Notbremse aufgehoben – Lüfter laufen wieder nach Regeln",
-                                  "Emergency brake lifted – fans follow the rules again"))
+            self._event("info", L("Notbremse aufgehoben – die Lüfter laufen wieder wie vorher",
+                                  "Emergency brake lifted – the fans run as before again"))
         self.emergency = em
-        managed = set(self.managed_ids())
-        for fid in list(self.cfg.get("orig") or {}):  # abgewählte Lüfter zurückgeben
-            if fid not in managed and fid != self.calibrating:
+        for fid in list(self.cfg.get("orig") or {}):  # nicht (mehr) gesteuerte Lüfter zurückgeben
+            if fid not in active and fid != self.calibrating:
                 self.release(fid)
-        for fid in managed:
+        for fid in active:
             if fid == self.calibrating:
                 continue
             ch, fc = self.ch(fid), self.fcfg(fid)
             dm = demands.get(fid) or []
             target, why = max(dm, key=lambda x: x[0]) if dm else (fc["base_pct"], Txt("Grundwert", "base value"))
+            if man:
+                target, why = man["pct"], Txt("von Hand", "manual")
+                if not fc["managed"] and (self.cfg["orig"].get(fid) or {"enable": self.read_ch(ch)[1]}).get("enable") == 0:
+                    # im BIOS fest auf voller Drehzahl (oft eine Pumpe) und nicht ausgewählt: nicht drosseln
+                    target, why = 100.0, Txt("im BIOS fest auf 100 % – bleibt so", "fixed at 100 % in the BIOS – left as is")
             if em:
                 target, why = 100.0, Txt("Notbremse", "emergency brake")
             if self._err(fid).startswith("dreht nicht"):
                 target, why = 100.0, Txt("Lüfter dreht nicht – zur Sicherheit 100 %", "fan not spinning – 100 % to be safe")
             target = max(fc["min_pct"], min(100.0, float(target)))
             cur = self.cur.get(fid)
-            cur = target if cur is None or target >= cur else max(target, cur - STEP_DOWN)
+            cur = target if man or cur is None or target >= cur else max(target, cur - STEP_DOWN)
             try:
                 self.take(ch)
                 pwm_now, en_now, rpm = self.read_ch(ch)
                 last = self.written.get(fid)
-                if last is not None and pwm_now is not None and (abs(pwm_now - last) > 12 or (en_now not in (None, 1))):
+                # nct6775 meldet «manuell mit 255» als Modus 0 – bei 100 % ist das unser eigener Wert, kein fremder
+                ours = en_now in (None, 1) or (en_now == 0 and last == 255)
+                if last is not None and pwm_now is not None and (abs(pwm_now - last) > 12 or not ours):
                     hits = [t for t in self.foreign.get(fid, []) if time.time() - t < 600] + [time.time()]
                     self.foreign[fid] = hits
                     if len(hits) >= 3:
-                        self.cfg["fans"].setdefault(fid, {})["managed"] = False
+                        if fid in managed:
+                            self.cfg["fans"].setdefault(fid, {})["managed"] = False
+                        self._man_skip.add(fid)
                         self.errors[fid] = Txt("ein anderes Programm oder das BIOS steuert diesen Lüfter",
                                                "another program or the BIOS controls this fan")
                         self.release(fid, L("ein anderes Programm (z. B. Dynamix Auto Fan Control) oder das BIOS ändert den Wert ebenfalls",
@@ -387,8 +452,8 @@ class FanControl:
                                           f"{self.title(fid)}: can't write ({e.strerror or e})"))
                 self.errors[fid] = Txt(f"Schreiben nicht möglich: {e.strerror or e}", f"Can't write: {e.strerror or e}")
                 continue
-            # Stillstand erkennen
-            if ch["fan_path"] and rpm is not None:
+            # Stillstand erkennen – nur bei ausgewählten Lüftern, an den übrigen Anschlüssen steckt oft gar keiner
+            if fid in managed and ch["fan_path"] and rpm is not None:
                 if rpm == 0 and cur >= max(fc["min_pct"], 30) and not (fc["calib"] and fc["calib"].get("spin") is None):
                     self.stall[fid] = self.stall.get(fid, 0) + 1
                     if self.stall[fid] == 4:
@@ -466,7 +531,7 @@ class FanControl:
         for ch in self.channels:
             pwm, en, rpm = self.read_ch(ch)
             fc = self.fcfg(ch["id"])
-            ours = ch["id"] in self.cfg.get("orig", {}) and self.cfg["enabled"]
+            ours = ch["id"] in self.cfg.get("orig", {}) and bool(self.cfg["enabled"] or self._man)
             tgt = self.info.get(ch["id"]) if ours else None
             mkey = "np" if ours else MODE_KEY.get(en, "unknown")
             fans.append({"id": ch["id"], "label": ch["label"], "chip": ch["chip"], "idx": ch["idx"], "name": fc["name"],
@@ -485,6 +550,8 @@ class FanControl:
         self._state = {"available": bool(self.channels), "writable": writable, "reason": reason, "enabled": self.cfg["enabled"],
                       "driver": self.driver_hint() if reason == "nochip" else None,
                       "autofan": False if self.demo else self.autofan(), "emergency": self.emergency, "fans": fans,
+                      "manual": {**self._man, "left": max(0, round(self._man_end - time.monotonic())) if self._man_end else None}
+                      if self._man else None,
                       "limits": {"disk": S.t_disk_temp, "nvme": S.t_nvme_temp, "cpu": S.t_cpu_temp}}
 
     def patch_sensors(self, sens: dict) -> None:

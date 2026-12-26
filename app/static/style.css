@@ -681,6 +681,10 @@ a.tag { text-decoration: none; }
 input.in-n, input.in-w { height: 34px; border-radius: 10px; padding: 0 10px; }
 .nowrap { white-space: nowrap; }
 .fan-safe { margin: -4px 2px 14px; }
+.fman { display: grid; gap: 10px; margin-bottom: 14px; padding: 14px 16px; border-radius: 16px; background: var(--well); }
+.fman-c, .fman-on { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; font-size: 13.5px; }
+.fman-c input[type=range] { flex: 1 1 180px; max-width: 340px; min-width: 0; height: 34px; padding: 0; accent-color: var(--c1); cursor: pointer; }
+.fman-c output { min-width: 52px; font-weight: 700; }
 .dot.idle { background: var(--line-2); }
 .rules { display: grid; gap: 10px; }
 .rule { border-radius: 16px; padding: 12px 14px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); display: grid; gap: 6px; }

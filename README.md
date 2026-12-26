@@ -203,6 +203,8 @@ Under **Fans & rules** you'll find all fan headers of the motherboard with their
 2. Write access: Docker → NAS Pulse → Edit → “Show more settings” → path **sys** → Access Mode **Read/Write** (Compose: remove the `:ro` from `/sys`; the one-command installer does this for you).
 3. In NAS Pulse, turn on control, choose “NAS Pulse controls” for the fans you want, set the minimum and the base value, save. “Measure” shows at what percentage a fan starts spinning.
 
+**Manual power:** set the slider to 30–100 % and click “Apply” – all fans stay at that value until you click “Stop” (even after a restart), or only for 15 min, 1 h or 4 h if you prefer. “Full power” goes straight to 100 %. This also works for fans that aren't selected and while control is switched off; fan rules are paused meanwhile, the emergency brake and the minimum still apply. If a pump is connected to a header, set its minimum to 100 %.
+
 Rules read like sentences, e.g. *If hottest hard drive above 40 °C, then disk fans to 80 %* or *If parity check is running, then all to 70 %*. Available actions: fixed fan speed, fan by curve, send a message, pause/resume/stop/start containers. If several rules target the same fan, the highest value wins.
 
 Safety net: from the alert threshold on (Settings → Alert thresholds), all controlled fans run at 100 %. If a controlled fan stops, you get a notification. When control is switched off or the container stops, the BIOS gets the fans back. If a fan is stuck at “full speed” or “manual” afterwards, the **Back to BIOS** button returns it to the BIOS curve. Don't control the same fans with *Dynamix Auto Fan Control* at the same time.

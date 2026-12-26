@@ -45,7 +45,7 @@ from .rules import RuleEngine, metric_list, metrics as rule_metrics, validate as
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("naspulse")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.9.1"
+VERSION = "1.10.0"
 
 PROTECTED = {"init", "systemd", "emhttpd", "shfs", "dockerd", "containerd", "nginx", "php-fpm", "sshd", "unraidd",
              "mdrecoveryd", "udevd", "rsyslogd", "libvirtd", "smbd", "nmbd", "kthreadd", "containerd-shim-runc-v2"}
@@ -591,7 +591,7 @@ async def lifespan(app):
     for t in engine.tasks:
         t.cancel()
     with contextlib.suppress(Exception):  # Lüfter dem BIOS zurückgeben
-        engine.fans.release_all()
+        engine.fans.shutdown()
 
 
 app = FastAPI(title="NAS Pulse", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -974,7 +974,7 @@ async def fans_config(request: Request, body: dict = Body(...)):
             raise HTTPException(400, L(f"{ch['label']} ist nicht schreibbar", f"{ch['label']} is not writable"))
         cur = f.cfg["fans"].setdefault(fid, {})
         cur.update(name=str(v.get("name") or "").strip()[:40], managed=bool(v.get("managed")), min_pct=mn, base_pct=max(base, mn))
-        f.errors.pop(fid, None)
+        f.forget(fid)
     if "enabled" in body:
         en = bool(body["enabled"])
         if en and not any(c["writable"] for c in f.channels):
@@ -987,9 +987,37 @@ async def fans_config(request: Request, body: dict = Body(...)):
             else:
                 msg = L(f"Lüftersteuerung ausgeschaltet – Lüfter zurück ans BIOS (von {ip})", f"Fan control turned off – fans handed back to the BIOS (from {ip})")
             engine.store.add_event("info", "audit", msg)
+        if not en:  # «aus» heisst: alle Lüfter ans BIOS, auch von Hand gestellte
+            f.manual_stop()
         f.cfg["enabled"] = en
     f.save()
     await asyncio.to_thread(f.tick, rule_metrics(engine.snap), engine.rules.evaluate(rule_metrics(engine.snap)))
+    return _fans_view()
+
+
+@app.post("/api/fans/manual")
+async def fans_manual(request: Request, body: dict = Body(...)):
+    """Leistung von Hand: {"pct": 30–100, "minutes": null | 1–1440} oder {"off": true}."""
+    require_setting(request)
+    f = engine.fans
+    if body.get("off"):
+        await asyncio.to_thread(f.manual_stop)
+    else:
+        try:
+            pct = float(body.get("pct"))
+            minutes = int(body["minutes"]) if body.get("minutes") else None
+        except (TypeError, ValueError):
+            raise HTTPException(400, L("Leistung und Dauer müssen Zahlen sein", "Power and duration must be numbers")) from None
+        if not 30 <= pct <= 100:
+            raise HTTPException(400, L("Leistung: 30 bis 100 %", "Power: 30 to 100 %"))
+        if minutes is not None and not 1 <= minutes <= 1440:
+            raise HTTPException(400, L("Dauer: 1 Minute bis 24 Stunden", "Duration: 1 minute to 24 hours"))
+        if not any(c["writable"] for c in f.channels):
+            raise HTTPException(400, L("Die Lüfter sind nicht schreibbar", "The fans are not writable"))
+        ip = request.client.host if request.client else "?"
+        await asyncio.to_thread(f.manual_start, pct, minutes, L(f" (von {ip})", f" (from {ip})"))
+    m = rule_metrics(engine.snap)
+    await asyncio.to_thread(f.tick, m, engine.rules.evaluate(m))
     return _fans_view()
 
 

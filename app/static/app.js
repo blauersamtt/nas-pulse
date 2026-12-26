@@ -2034,6 +2034,7 @@ PAGES.fans = {
       if (t.dataset.ron != null) { const rules = structuredClone(FANS.d.rules); rules[+t.dataset.ron].on = t.checked; this.saveRules(rules, t.checked ? L('Regel eingeschaltet', 'Rule turned on') : L('Regel ausgeschaltet', 'Rule turned off')); return; }
       if (t.matches('[data-rt],[data-rcm]')) { this.readEditor(); this.drawEditor(); }
     });
+    root.addEventListener('input', (e) => { if (e.target.id === 'fman-p') $('#fman-o').textContent = `${e.target.value} %`; });
     this.load(); this.loadHist();
     S.timer = setInterval(() => this.loadHist(), 60000);
   },
@@ -2053,7 +2054,12 @@ PAGES.fans = {
     const el = $('#fan-tbl'), st = FANS.d?.state; if (!el || !st) return;
     if (!st.available) { el.innerHTML = `<div class="empty">${L('Keine steuerbaren Lüfter-Anschlüsse gefunden – siehe Hinweis oben.', 'No controllable fan headers found – see the note above.')}</div>`; return; }
     const dis = (f) => (f.writable ? '' : 'disabled');
-    el.innerHTML = `<div class="tbl-wrap"><table class="utbl fantbl"><thead><tr><th>${L('Anschluss', 'Header')}</th><th>${L('Name', 'Name')}</th><th class="r">${L('Drehzahl', 'Speed')}</th><th>${L('Leistung', 'Power')}</th><th>${L('Wer steuert', 'Controlled by')}</th><th>${L('NAS Pulse steuert', 'NAS Pulse controls')}</th><th class="r" data-tip="${L('Darunter geht NAS Pulse nie', 'NAS Pulse never goes below this')}">${L('Minimum', 'Minimum')}</th><th class="r" data-tip="${L('Gilt, wenn keine Regel etwas verlangt', 'Applies when no rule asks for anything')}">${L('Grundwert', 'Base value')}</th><th></th></tr></thead><tbody>
+    const mp = n0(st.manual?.pct ?? 100);
+    el.innerHTML = `${st.writable ? `<div class="fman"><div class="fman-c"><b>${L('Leistung von Hand', 'Manual power')}</b>
+        <input type="range" id="fman-p" min="30" max="100" step="5" value="${mp}" aria-label="${L('Leistung aller Lüfter in Prozent', 'Power of all fans in percent')}"><output id="fman-o" for="fman-p" class="num">${mp} %</output>
+        <select id="fman-t" aria-label="${L('Wie lange', 'How long')}"><option value="">${L('bis ich beende', 'until I stop it')}</option><option value="15">15 min</option><option value="60">1 h</option><option value="240">4 h</option></select>
+        <button type="button" class="btn small primary" data-act="fan:man">${L('Übernehmen', 'Apply')}</button><button type="button" class="btn small" data-act="fan:full">${L('Volle Leistung', 'Full power')}</button></div>
+        <div data-slot="fmanst"></div></div>` : ''}<div class="tbl-wrap"><table class="utbl fantbl"><thead><tr><th>${L('Anschluss', 'Header')}</th><th>${L('Name', 'Name')}</th><th class="r">${L('Drehzahl', 'Speed')}</th><th>${L('Leistung', 'Power')}</th><th>${L('Wer steuert', 'Controlled by')}</th><th>${L('NAS Pulse steuert', 'NAS Pulse controls')}</th><th class="r" data-tip="${L('Darunter geht NAS Pulse nie', 'NAS Pulse never goes below this')}">${L('Minimum', 'Minimum')}</th><th class="r" data-tip="${L('Gilt, wenn keine Regel etwas verlangt', 'Applies when no rule asks for anything')}">${L('Grundwert', 'Base value')}</th><th></th></tr></thead><tbody>
       ${st.fans.map((f) => `<tr data-fid="${esc(f.id)}"><td><b>${esc(f.label)}</b><div class="muted small">${esc(f.chip)} · ${L('Kanal', 'Channel')} ${f.idx}</div></td>
         <td><input type="text" name="name" value="${esc(f.name)}" placeholder="${L('z. B. Platten vorne', 'e.g. front disks')}" maxlength="40" class="in-w"></td>
         <td class="r num" data-c="rpm"></td><td data-c="pct"></td><td class="small" data-c="mode"></td>
@@ -2101,7 +2107,10 @@ PAGES.fans = {
       `<div class="banner"><b>Fans found, but NAS Pulse isn’t allowed to change them.</b> ${st.driver?.unraid === false ? 'In docker-compose.yml, remove the <code>:ro</code> from the path <code>/sys:/host/sys</code> and run <code>docker compose up -d</code>.' : 'In Unraid: Docker → NAS Pulse → Edit → “Show more settings” → Edit on the path <b>sys</b> → Access Mode <b>Read/Write</b> → Apply.'} Reading works without it.</div>`));
     if (st.autofan) p.push(L(`<div class="banner bad">${ico('warn')} <b>Dynamix Auto Fan Control ist eingeschaltet.</b> Zwei Programme sollten nicht dieselben Lüfter steuern – entweder dort ausschalten oder hier nur Lüfter übernehmen, die das Plugin nicht steuert.</div>`,
       `<div class="banner bad">${ico('warn')} <b>Dynamix Auto Fan Control is turned on.</b> Two programs shouldn’t control the same fans – either turn it off there or only take over fans here that the plugin doesn’t control.</div>`));
-    if (st.enabled && !st.emergency) p.push(L(`<div class="muted small fan-safe">Sicherheitsnetz: Ab ${n0(st.limits.disk)} °C an einer Platte, ${n0(st.limits.nvme)} °C an einer SSD oder ${n0(st.limits.cpu)} °C an der CPU laufen alle gesteuerten Lüfter mit 100 % (Grenzen unter Einstellungen → Alarme). Beim Ausschalten oder Beenden bekommt das BIOS die Lüfter zurück.</div>`,
+    const mn = st.manual;
+    setSlot('fmanst', mn ? `<div class="fman-on">${tag(L('von Hand', 'manual'), 'acc')} <span>${L(`Alle Lüfter fest auf <b>${n0(mn.pct)} %</b>`, `All fans fixed at <b>${n0(mn.pct)} %</b>`)} · ${mn.left != null ? L(`noch ${fmtDur(mn.left)}`, `${fmtDur(mn.left)} left`) : L('bis du beendest, auch nach einem Neustart', 'until you stop it, even after a restart')}. ${L('Regeln für Lüfter ruhen so lange.', 'Fan rules are paused meanwhile.')}</span> <button type="button" class="btn small" data-act="fan:manoff">${L('Beenden', 'Stop')}</button></div>`
+      : `<div class="muted small">${L('Stellt alle Lüfter fest auf diesen Wert, auch nicht ausgewählte. Unter das Minimum in der Tabelle geht es nie. Hängt eine Pumpe an einem Anschluss, dort das Minimum auf 100 % setzen.', 'Sets all fans to this fixed value, including ones not selected. It never goes below the minimum in the table. If a pump is connected to a header, set its minimum to 100 %.')}</div>`);
+    if ((st.enabled || mn) && !st.emergency) p.push(L(`<div class="muted small fan-safe">Sicherheitsnetz: Ab ${n0(st.limits.disk)} °C an einer Platte, ${n0(st.limits.nvme)} °C an einer SSD oder ${n0(st.limits.cpu)} °C an der CPU laufen alle gesteuerten Lüfter mit 100 % (Grenzen unter Einstellungen → Alarme). Beim Ausschalten oder Beenden bekommt das BIOS die Lüfter zurück.</div>`,
       `<div class="muted small fan-safe">Safety net: at ${n0(st.limits.disk)} °C on a disk, ${n0(st.limits.nvme)} °C on an SSD or ${n0(st.limits.cpu)} °C on the CPU, all controlled fans run at 100 % (limits under Settings → Alert thresholds). When turned off or shut down, the BIOS gets the fans back.</div>`));
     setSlot('fstat', p.join(''));
     setSlot('fmaster', `<label class="fm"><span class="small">${st.enabled ? L('NAS Pulse steuert', 'NAS Pulse controls') : L('Steuerung aus', 'Control off')}</span><span class="switch"><input type="checkbox" role="switch" id="fan-en" ${st.enabled ? 'checked' : ''} ${st.writable ? '' : 'disabled'} aria-label="${L('Lüftersteuerung durch NAS Pulse', 'Fan control by NAS Pulse')}"><i></i></span></label>`);
@@ -2196,6 +2205,16 @@ PAGES.fans = {
         fans[tr.dataset.fid] = { name: g('name').value.trim(), managed: g('managed').checked, min_pct: +g('min_pct').value, base_pct: +g('base_pct').value }; });
       try { FANS.d = await api('/api/fans/config', { method: 'POST', body: { fans } }); toast(FANS.d.state.enabled ? L('Gespeichert', 'Saved') : L('Gespeichert – die Steuerung oben rechts ist noch aus', 'Saved – the control switch at the top right is still off')); this.drawRules(S.snap); }
       catch (e) { toast(e.message, true); }
+      return;
+    }
+    if (a === 'man' || a === 'full' || a === 'manoff') {
+      const inp = $('#fman-p'), out = $('#fman-o');
+      if (a === 'full') { inp.value = 100; out.textContent = '100 %'; }
+      try {
+        FANS.d = await api('/api/fans/manual', { method: 'POST', body: a === 'manoff' ? { off: true } : { pct: +inp.value, minutes: +$('#fman-t').value || null } });
+        toast(a === 'manoff' ? L('Beendet – die Lüfter laufen wieder wie vorher', 'Stopped – the fans run as before again') : L(`Alle Lüfter auf ${inp.value} %`, `All fans at ${inp.value} %`));
+        if (S.snap) { S.snap.fanctl = FANS.d.state; this.update(S.snap); }
+      } catch (e) { toast(e.message, true); }
       return;
     }
     if (a === 'bios') {

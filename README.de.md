@@ -203,6 +203,8 @@ Unter **Lüfter & Regeln** stehen alle Lüfteranschlüsse des Mainboards mit Dre
 2. Schreibzugriff: Docker → NAS Pulse → Edit → „Show more settings“ → Pfad **sys** → Access Mode **Read/Write** (Compose: bei `/sys` das `:ro` weglassen; der Ein-Befehl-Installer macht das von selbst).
 3. In NAS Pulse die Steuerung einschalten, bei den gewünschten Lüftern „NAS Pulse steuert“ wählen, Minimum und Grundwert setzen, speichern. „Messen“ zeigt, ab wie viel Prozent ein Lüfter dreht.
 
+**Leistung von Hand:** Regler auf 30–100 % stellen und „Übernehmen“ – alle Lüfter bleiben auf diesem Wert, bis du auf „Beenden“ klickst (auch nach einem Neustart), oder auf Wunsch nur 15 min, 1 h oder 4 h. „Volle Leistung“ setzt direkt 100 %. Das geht auch mit nicht ausgewählten Lüftern und bei ausgeschalteter Steuerung; Lüfter-Regeln ruhen so lange, Notbremse und Minimum gelten weiter. Hängt eine Pumpe an einem Anschluss, dort das Minimum auf 100 % setzen.
+
 Regeln lesen sich wie Sätze, z. B. *Wenn heisseste Festplatte über 40 °C, dann Platten-Lüfter auf 80 %* oder *Wenn Paritätsprüfung läuft, dann alle auf 70 %*. Als Aktion gehen: Lüfter fest, Lüfter nach Kurve, Nachricht senden, Container pausieren/fortsetzen/stoppen/starten. Für denselben Lüfter gewinnt der höchste Wert.
 
 Sicherheitsnetz: Ab der Alarmgrenze (Einstellungen → Alarme) laufen alle gesteuerten Lüfter mit 100 %. Steht ein gesteuerter Lüfter, gibt es eine Meldung. Beim Ausschalten oder Beenden des Containers bekommt das BIOS die Lüfter zurück. Hängt ein Lüfter danach auf „volle Drehzahl“ oder „manuell“, bringt ihn der Knopf **Ans BIOS** zurück auf die BIOS-Kurve. Nicht gleichzeitig mit *Dynamix Auto Fan Control* dieselben Lüfter steuern.
